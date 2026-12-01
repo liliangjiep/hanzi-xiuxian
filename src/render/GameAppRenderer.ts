@@ -48,6 +48,8 @@ export class GameAppRenderer {
   private arenaRect = { x: 0, y: 0, w: 375, h: 200 };
   private furnaceCenter = { x: 187, y: 240, r: 32 };
   private boardRect = { x: 20, y: 280, w: 335, h: 335 };
+  private summonRect = { x: 100, y: 630, w: 175, h: 72 };
+  private brushBoxRect = { x: 14, y: 630, w: 76, h: 80 };
   private meltRect = { x: 290, y: 630, w: 72, h: 72 };
 
   // 拖拽状态
@@ -500,6 +502,16 @@ export class GameAppRenderer {
       ctx.shadowOffsetY = 8;
       ctx.drawImage(surf, this.dragX - liftSize / 2, this.dragY - liftSize / 2, liftSize, liftSize);
       ctx.restore();
+    }
+
+    // 8.5 首次游玩 4 步实操交互式新手引导层
+    if (
+      this.session.tutorialStep > 0 &&
+      !this.session.paused &&
+      !this.inBattleGuideOpen &&
+      !this.session.runEnded
+    ) {
+      this.renderTutorialOverlay(ctx, w, h);
     }
 
     // 9. 局内模态层（仙缘三选一 / 灵笔定向改字 / 4-Tab全数值属性速查 / 暂停 / 结算）
@@ -1118,6 +1130,7 @@ export class GameAppRenderer {
     const brushBoxY = topY + 10;
     const brushBoxW = 76;
     const brushBoxH = deckH - 20;
+    this.brushBoxRect = { x: brushBoxX, y: brushBoxY, w: brushBoxW, h: brushBoxH };
 
     drawRoundedRect(ctx, brushBoxX, brushBoxY, brushBoxW, brushBoxH - 24, 12);
     ctx.fillStyle = this.session.selectingBrushTarget
@@ -1197,6 +1210,7 @@ export class GameAppRenderer {
     const summonW = meltX - summonX - 10;
     const summonY = topY + 12;
     const summonH = deckH - 24;
+    this.summonRect = { x: summonX, y: summonY, w: summonW, h: summonH };
 
     this.drawPlaqueButton(
       ctx,
@@ -1816,35 +1830,265 @@ export class GameAppRenderer {
   private renderPauseModal(ctx: CanvasRenderingContext2D, w: number, h: number): void {
     this.drawModalBackdrop(ctx, w, h);
     const mw = w - 64;
-    const mh = 250;
+    const mh = 314;
     const mx = 32;
     const my = (h - mh) / 2;
     this.drawScrollPanel(ctx, mx, my, mw, mh, '丹阵暂歇');
 
-    const b1Y = my + 86;
-    this.drawPlaqueButton(ctx, 'primary', mx + 24, b1Y, mw - 48, 54, '继续护炉', '重返演武场');
-    this.registerButton('pause_resume', mx + 24, b1Y, mw - 48, 54, () => {
+    const b1Y = my + 82;
+    this.drawPlaqueButton(ctx, 'primary', mx + 24, b1Y, mw - 48, 52, '继续护炉', '重返演武场');
+    this.registerButton('pause_resume', mx + 24, b1Y, mw - 48, 52, () => {
       this.sound.playClick();
       this.session.paused = false;
     });
 
-    const b2Y = b1Y + 68;
+    const b2Y = b1Y + 64;
     this.drawPlaqueButton(
       ctx,
       'secondary',
       mx + 24,
       b2Y,
       mw - 48,
-      50,
+      48,
+      '重温新手教学',
+      '从头演练合成与五行融合'
+    );
+    this.registerButton('pause_replay_tut', mx + 24, b2Y, mw - 48, 48, () => {
+      this.sound.playClick();
+      this.session.startNewRun('defense', true);
+    });
+
+    const b3Y = b2Y + 60;
+    this.drawPlaqueButton(
+      ctx,
+      'secondary',
+      mx + 24,
+      b3Y,
+      mw - 48,
+      48,
       '保存归宗',
       '保留当前关卡进度返回山门'
     );
-    this.registerButton('pause_exit', mx + 24, b2Y, mw - 48, 50, () => {
+    this.registerButton('pause_exit', mx + 24, b3Y, mw - 48, 48, () => {
       this.sound.playClick();
       this.save.saveBattleSnapshot(this.session.exportSnapshot());
       this.session.paused = false;
       this.screen = 'home';
     });
+  }
+
+  /** 首次游玩 4 步手把手交互式仙师指点引导层 */
+  private renderTutorialOverlay(ctx: CanvasRenderingContext2D, w: number, _h: number): void {
+    const step = this.session.tutorialStep;
+    if (step <= 0) return;
+
+    ctx.save();
+    const pulse = 0.5 + 0.5 * Math.sin(this.animTime * 5.5);
+
+    // 1. 演武场上方绘制【仙师传道卷轴卡片】（不挡下方棋盘与按钮操作！）
+    const cardX = 14;
+    const cardY = this.arenaRect.y + 6;
+    const cardW = w - 28;
+    const cardH = step === 4 ? 148 : 96;
+
+    drawRoundedRect(ctx, cardX, cardY, cardW, cardH, 12);
+    ctx.fillStyle = 'rgba(250, 246, 238, 0.96)';
+    ctx.fill();
+    ctx.strokeStyle = PALETTE.cinnabar;
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    drawRoundedRect(ctx, cardX + 4, cardY + 4, cardW - 8, cardH - 8, 9);
+    ctx.strokeStyle = PALETTE.gold;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    // 右上角【跳过指引】小按钮
+    const skipW = 64;
+    const skipH = 24;
+    const skipX = cardX + cardW - skipW - 10;
+    const skipY = cardY + 9;
+    drawRoundedRect(ctx, skipX, skipY, skipW, skipH, 12);
+    ctx.fillStyle = PALETTE.boardSlotBg;
+    ctx.fill();
+    ctx.strokeStyle = PALETTE.boardLine;
+    ctx.stroke();
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = `bold 11px ${SERIF_FONT}`;
+    ctx.fillStyle = PALETTE.inkMuted;
+    ctx.fillText('跳过指引', skipX + skipW / 2, skipY + skipH / 2);
+    this.registerButton('tut_skip', skipX, skipY, skipW, skipH, () => {
+      this.session.completeTutorial(true);
+      this.showToast('已结束新手引导，祝道友武运昌隆！');
+    });
+
+    const stepTitles: Record<number, string> = {
+      1: '仙师指点 (1/4) · 聚灵唤字',
+      2: '仙师指点 (2/4) · 同字升阶',
+      3: '仙师指点 (3/4) · 五行跨字融宝',
+      4: '仙师指点 (4/4) · 破局三大秘诀'
+    };
+
+    ctx.textAlign = 'left';
+    ctx.font = `bold 14px ${SERIF_FONT}`;
+    ctx.fillStyle = PALETTE.cinnabar;
+    ctx.fillText(stepTitles[step] ?? '', cardX + 14, cardY + 21);
+
+    ctx.font = `12px ${SERIF_FONT}`;
+    ctx.fillStyle = PALETTE.inkChar;
+
+    if (step === 1) {
+      this.wrapText(
+        ctx,
+        '初入山门，请点击下方闪烁的红色牌匾【聚灵抽字】，消耗灵石在八卦阵中唤出护宗玉字！',
+        cardX + 14,
+        cardY + 46,
+        cardW - 28,
+        18
+      );
+
+      // 高亮呼吸框围绕【聚灵抽字】按钮 + 动态箭头
+      const sr = this.summonRect;
+      drawRoundedRect(ctx, sr.x - 4, sr.y - 4, sr.w + 8, sr.h + 8, 14);
+      ctx.strokeStyle = PALETTE.goldBright;
+      ctx.lineWidth = 3 + pulse * 2;
+      ctx.stroke();
+
+      const bob = Math.sin(this.animTime * 6) * 5;
+      ctx.textAlign = 'center';
+      ctx.font = `bold 13px ${SERIF_FONT}`;
+      ctx.fillStyle = PALETTE.cinnabar;
+      ctx.fillText('▼ 点击此处唤出玉字 ▼', sr.x + sr.w / 2, sr.y - 14 + bob);
+    } else if (step === 2) {
+      this.wrapText(
+        ctx,
+        '按住一枚【Lv.1 剑】拖到另一枚同级【剑】上（或点右上方一键合凡），即可二合升至 Lv.2 灵品（战力翻 2.4 倍）！',
+        cardX + 14,
+        cardY + 46,
+        cardW - 28,
+        18
+      );
+
+      const jianCells = this.session.board.cells.filter(
+        (c) => c.tile && c.tile.charKey === 'jian' && c.tile.tier === 1
+      );
+      if (jianCells.length >= 2) {
+        this.drawCellGuideArrow(ctx, jianCells[1], jianCells[0], '#D97706', '拖合升 Lv.2');
+      }
+    } else if (step === 3) {
+      this.wrapText(
+        ctx,
+        '本门核心绝学！将两枚 Lv.2 同级异字【剑】与【雷】拖到一起，可直接跨字融合为绝世神字【诛·诛仙雷剑】（必中+斩首Boss）！',
+        cardX + 14,
+        cardY + 46,
+        cardW - 28,
+        18
+      );
+
+      const jian2 = this.session.board.cells.find(
+        (c) => c.tile && c.tile.charKey === 'jian' && c.tile.tier >= 2
+      );
+      const lei2 = this.session.board.cells.find(
+        (c) => c.tile && c.tile.charKey === 'lei' && c.tile.tier >= 2
+      );
+      if (jian2 && lei2) {
+        this.drawCellGuideArrow(ctx, lei2, jian2, PALETTE.cinnabar, '跨字融【诛仙雷剑】!');
+      }
+    } else if (step === 4) {
+      ctx.font = `11.5px ${SERIF_FONT}`;
+      ctx.fillText('① 废字拖入右下【熔炉】返80%灵石，满5次送万能升阶【道】字；', cardX + 14, cardY + 45, cardW - 28);
+      ctx.fillText('② 凑齐指定四字自动放全屏神通，左下【灵笔】可定向三选一改字；', cardX + 14, cardY + 65, cardW - 28);
+      ctx.fillText('③ 五灵相克(+50%伤)，随时点左下【属性速查】看配方与妖王弱点！', cardX + 14, cardY + 85, cardW - 28);
+
+      // 高亮左下与右下功能槽
+      for (const r of [this.brushBoxRect, this.meltRect]) {
+        drawRoundedRect(ctx, r.x - 3, r.y - 3, r.w + 6, r.h + 6, 13);
+        ctx.strokeStyle = PALETTE.goldBright;
+        ctx.lineWidth = 2.5;
+        ctx.stroke();
+      }
+
+      // 出师领奖按钮
+      const okW = 228;
+      const okH = 34;
+      const okX = (w - okW) / 2;
+      const okY = cardY + cardH - okH - 10;
+      drawRoundedRect(ctx, okX, okY, okW, okH, 17);
+      ctx.fillStyle = PALETTE.cinnabar;
+      ctx.fill();
+      ctx.strokeStyle = PALETTE.goldBright;
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+
+      ctx.textAlign = 'center';
+      ctx.font = `bold 13px ${SERIF_FONT}`;
+      ctx.fillStyle = '#FAF6EE';
+      ctx.fillText('领悟出师 · 领 40 灵石开战！', w / 2, okY + okH / 2);
+      this.registerButton('tut_finish', okX, okY, okW, okH, () => {
+        this.session.completeTutorial(true);
+      });
+    }
+
+    ctx.restore();
+  }
+
+  private drawCellGuideArrow(
+    ctx: CanvasRenderingContext2D,
+    fromCell: BoardCell,
+    toCell: BoardCell,
+    color: string,
+    label: string
+  ): void {
+    const cellSz = this.boardRect.w / 5;
+    const fx = this.boardRect.x + (fromCell.col + 0.5) * cellSz;
+    const fy = this.boardRect.y + (fromCell.row + 0.5) * cellSz;
+    const tx = this.boardRect.x + (toCell.col + 0.5) * cellSz;
+    const ty = this.boardRect.y + (toCell.row + 0.5) * cellSz;
+
+    ctx.save();
+    for (const c of [fromCell, toCell]) {
+      const cx = this.boardRect.x + c.col * cellSz + 2;
+      const cy = this.boardRect.y + c.row * cellSz + 2;
+      drawRoundedRect(ctx, cx, cy, cellSz - 4, cellSz - 4, 10);
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 3;
+      ctx.stroke();
+    }
+
+    const midX = (fx + tx) / 2;
+    const midY = Math.min(fy, ty) - 34;
+
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 3.2;
+    ctx.setLineDash([7, 5]);
+    ctx.lineDashOffset = -this.animTime * 28;
+    ctx.beginPath();
+    ctx.moveTo(fx, fy - 12);
+    ctx.quadraticCurveTo(midX, midY, tx, ty - 12);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // 终点小三角箭头
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.moveTo(tx, ty - 6);
+    ctx.lineTo(tx - 6, ty - 16);
+    ctx.lineTo(tx + 6, ty - 16);
+    ctx.closePath();
+    ctx.fill();
+
+    // 弧顶提示小胶囊
+    const lw = label.length * 12 + 18;
+    drawRoundedRect(ctx, midX - lw / 2, midY - 22, lw, 20, 10);
+    ctx.fillStyle = color;
+    ctx.fill();
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = `bold 11px ${SERIF_FONT}`;
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillText(label, midX, midY - 12);
+    ctx.restore();
   }
 
   private renderSettlementModal(ctx: CanvasRenderingContext2D, w: number, h: number): void {

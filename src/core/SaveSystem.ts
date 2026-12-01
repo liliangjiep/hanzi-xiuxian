@@ -12,6 +12,7 @@ export interface PlayerSaveData {
   bestWave: number;
   dailyBestMap: Record<string, number>; // YYYYMMDD -> 最高波次
   lastDailyLoginRewardDate: string; // #09 每日首次登录发放 50 修为记录
+  tutorialCompleted: boolean; // 是否已完成首次新手实操引导
   talents: Record<'juling' | 'hulu' | 'zaohua' | 'jianxin', number>;
   unlockedChars: string[];
   unlockedIdioms: string[];
@@ -25,6 +26,7 @@ const DEFAULT_SAVE: PlayerSaveData = {
   bestWave: 0,
   dailyBestMap: {},
   lastDailyLoginRewardDate: '',
+  tutorialCompleted: false,
   talents: {
     juling: 0,
     hulu: 0,
@@ -65,6 +67,13 @@ export class SaveSystem {
 
   persist(): void {
     this.platform.setStorage(SAVE_KEY, JSON.stringify(this.data));
+  }
+
+  markTutorialCompleted(): void {
+    if (!this.data.tutorialCompleted) {
+      this.data.tutorialCompleted = true;
+      this.persist();
+    }
   }
 
   /** #09 锁定：每日首次登录发放 50 修为点（与分享彻底解耦，100% 微信提审合规） */

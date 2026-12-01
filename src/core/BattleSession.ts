@@ -125,7 +125,8 @@ export class BattleSession {
   public wallBarrierTimer = 0;
   public idiomAmpStacks = 0;
 
-  // 弹窗交互状态
+  // 弹窗与新手引导状态 (0=无引导, 1=聚灵唤字, 2=同字升阶, 3=五行跨字融宝, 4=熔炉神通克制总结)
+  public tutorialStep: 0 | 1 | 2 | 3 | 4 = 0;
   public pendingRelicChoices: RelicConfig[] | null = null;
   public activeRelics: string[] = [];
   public brushTargetCell: BoardCell | null = null;
@@ -147,7 +148,7 @@ export class BattleSession {
     private readonly telemetry: Telemetry
   ) {}
 
-  startNewRun(mode: GameMode): void {
+  startNewRun(mode: GameMode, forceTutorial = false): void {
     this.mode = mode;
     const isDaily = mode === 'daily_seed';
     this.rng = isDaily ? SeededRng.fromDateKey() : new SeededRng(Date.now() ^ 0x9e3779b9);
@@ -189,10 +190,93 @@ export class BattleSession {
     this.runStartTime = Date.now();
     this.save.clearBattleSnapshot();
 
-    this.board.spawnTileAtEmpty('jian', 1, 2);
-    this.board.spawnTileAtEmpty('huo', 1, 7);
+    const shouldStartTutorial =
+      forceTutorial || (mode === 'defense' && !this.save.data.tutorialCompleted);
+
+    if (shouldStartTutorial) {
+      this.tutorialStep = 1;
+      const leftCell = this.board.getCell(2, 1);
+      if (leftCell) {
+        leftCell.tile = {
+          uid: createTileUid(),
+          charKey: 'jian',
+          tier: 1,
+          attackCooldown: 0.2,
+          produceTimer: 0,
+          mergeAnimTimer: 0.28,
+          blessSpeedBonus: 0
+        };
+        this.inspectedCell = leftCell;
+      }
+    } else {
+      this.tutorialStep = 0;
+      this.board.spawnTileAtEmpty('jian', 1, 2);
+      this.board.spawnTileAtEmpty('huo', 1, 7);
+    }
+
     this.refreshIdioms();
     this.setupWave(1);
+  }
+
+  completeTutorial(giveReward = true): void {
+    const wasFirstTime = !this.save.data.tutorialCompleted;
+    this.tutorialStep = 0;
+    this.save.markTutorialCompleted();
+    if (giveReward && wasFirstTime) {
+      this.spiritStones += 40;
+      this.visualEvents.push({
+        kind: 'furnace_nova',
+        x: 0.5,
+        y: 0.9,
+        text: '领悟仙法出师 · 获赠 40 灵石！',
+        color: '#C98A2B'
+      });
+    }
+    this.sound.playUltimateChord();
+  }
+
+  private checkTutorialProgressAfterMerge(): void {
+    if (this.tutorialStep === 2) {
+      const hasLv2Jian = this.board.cells.some(
+        (c) => c.tile && c.tile.charKey === 'jian' && c.tile.tier >= 2
+      );
+      if (hasLv2Jian) {
+        // 赐下一枚 Lv.2 雷，引导玩家亲手体验跨字融合成绝世【诛·诛仙雷剑】
+        const prefCell = this.board.getCell(2, 3);
+        let spawned: BoardCell | null = null;
+        if (prefCell && prefCell.unlocked && !prefCell.tile) {
+          prefCell.tile = {
+            uid: createTileUid(),
+            charKey: 'lei',
+            tier: 2,
+            attackCooldown: 0.15,
+            produceTimer: 0,
+            mergeAnimTimer: 0.36,
+            blessSpeedBonus: 0
+          };
+          spawned = prefCell;
+        } else {
+          spawned = this.board.spawnTileAtEmpty('lei', 2, 0);
+        }
+        if (spawned) {
+          this.visualEvents.push({
+            kind: 'merge_burst',
+            x: (spawned.col + 0.5) / 5,
+            y: (spawned.row + 0.5) / 5,
+            text: '仙师赐宝：Lv.2【雷】',
+            color: '#7C3AED'
+          });
+        }
+        this.tutorialStep = 3;
+      }
+    } else if (this.tutorialStep === 3) {
+      const hasFusion = this.board.cells.some(
+        (c) => c.tile && ALL_CHARS_MAP[c.tile.charKey]?.kind === 'fusion'
+      );
+      if (hasFusion) {
+        this.tutorialStep = 4;
+      }
+    }
   }
 
   getCurrentDrawCost(): number {
@@ -285,12 +369,33 @@ export class BattleSession {
     this.spiritStones -= cost;
     this.drawCount += 1;
 
-    const freezeTalents = this.mode === 'daily_seed' && FEATURE_FLAGS.dailySeedFreezeTalents;
-    const zaohuaChance = freezeTalents ? 0 : this.save.data.talents.zaohua * 0.03;
-    const tier = this.rng.next() < zaohuaChance ? 2 : 1;
-    const picked = this.rng.pick(BASIC_CHARS);
-    const idx = this.rng.nextInt(0, empties.length - 1);
-    const cell = this.board.spawnTileAtEmpty(picked.key, tier, idx);
+    let cell: BoardCell | null = null;
+    if (this.tutorialStep === 1) {
+      // 新手引导第 1 步：固定在 (2,3) 唤出 Lv.1 剑，方便第 2 步直拖合成
+      const targetCell = this.board.getCell(2, 3);
+      if (targetCell && targetCell.unlocked && !targetCell.tile) {
+        targetCell.tile = {
+          uid: createTileUid(),
+          charKey: 'jian',
+          tier: 1,
+          attackCooldown: 0.15,
+          produceTimer: 0,
+          mergeAnimTimer: 0.28,
+          blessSpeedBonus: 0
+        };
+        cell = targetCell;
+      } else {
+        cell = this.board.spawnTileAtEmpty('jian', 1, 0);
+      }
+      this.tutorialStep = 2;
+    } else {
+      const freezeTalents = this.mode === 'daily_seed' && FEATURE_FLAGS.dailySeedFreezeTalents;
+      const zaohuaChance = freezeTalents ? 0 : this.save.data.talents.zaohua * 0.03;
+      const tier = this.rng.next() < zaohuaChance ? 2 : 1;
+      const picked = this.rng.pick(BASIC_CHARS);
+      const idx = this.rng.nextInt(0, empties.length - 1);
+      cell = this.board.spawnTileAtEmpty(picked.key, tier, idx);
+    }
 
     if (cell) {
       this.inspectedCell = cell;
@@ -350,6 +455,7 @@ export class BattleSession {
     });
 
     this.refreshIdioms();
+    this.checkTutorialProgressAfterMerge();
     return true;
   }
 
@@ -388,6 +494,7 @@ export class BattleSession {
     });
 
     this.refreshIdioms();
+    this.checkTutorialProgressAfterMerge();
     return true;
   }
 
@@ -406,6 +513,7 @@ export class BattleSession {
     if (merged > 0) {
       this.sound.playMerge(false);
       this.refreshIdioms();
+      this.checkTutorialProgressAfterMerge();
       this.telemetry.track('auto_merge_basic', { action: 'merge', pairs: merged });
     }
     return merged;
@@ -442,6 +550,7 @@ export class BattleSession {
     this.brushChoices = null;
     this.sound.playMerge(false);
     this.refreshIdioms();
+    this.checkTutorialProgressAfterMerge();
     return true;
   }
 
@@ -476,6 +585,7 @@ export class BattleSession {
       color: '#C98A2B'
     });
     this.refreshIdioms();
+    this.checkTutorialProgressAfterMerge();
     return true;
   }
 
@@ -610,7 +720,14 @@ export class BattleSession {
     }
 
     this.updateProjectiles(dt);
-    this.updateEnemies(dt);
+    // 新手教程期间妖兽定身缓行且停留在安全线外，让玩家零压力学习合成与融合
+    const enemyDt = this.tutorialStep > 0 ? dt * 0.12 : dt;
+    this.updateEnemies(enemyDt);
+    if (this.tutorialStep > 0) {
+      for (const e of this.enemies) {
+        if (e.y > 0.52) e.y = 0.52;
+      }
+    }
 
     const winRes = this.winCondition.evaluate(this);
     if (winRes.ended) {
