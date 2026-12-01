@@ -10,10 +10,10 @@ export const FEATURE_FLAGS = {
   enableShare: true,
   /** #16 锁定：每日同题模式冻结局外宗门灵根加成，确保抽牌与起点一致 */
   dailySeedFreezeTalents: true,
-  /** 模式二（1v1 宗门斗法人机对推）开关，模式一精品跑通后开启 */
-  enablePvpMode: false,
-  /** 模式三（太荒灵数召唤塔防）开关，模式一精品跑通后开启 */
-  enableTaihuangMode: false
+  /** 模式二（1v1 宗门斗法人机对推）已全面启用 */
+  enablePvpMode: true,
+  /** 模式三（太荒灵数召唤塔防）已全面启用 */
+  enableTaihuangMode: true
 };
 
 /** 经济与神通防反噬常量（一行即可回退） */

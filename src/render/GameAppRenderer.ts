@@ -1,8 +1,10 @@
 import { SoundEngine } from '../audio/SoundEngine';
 import { BALANCE_CONSTANTS, FEATURE_FLAGS } from '../config/featureFlags';
 import { BattleSession } from '../core/BattleSession';
+import { PvpDuelSession } from '../core/PvpDuelSession';
 import { SeededRng } from '../core/rng';
 import { SaveSystem } from '../core/SaveSystem';
+import { TaihuangSession } from '../core/TaihuangSession';
 import { Telemetry } from '../core/Telemetry';
 import { AppScreen, BoardCell, EnemyUnit } from '../core/types';
 import {
@@ -27,6 +29,7 @@ import { AdManager } from '../platform/AdManager';
 import { IPlatformAdapter } from '../platform/IPlatformAdapter';
 import { AssetLoader } from './AssetLoader';
 import { EffectSystem } from './EffectSystem';
+import { ExtraModesRenderer } from './ExtraModesRenderer';
 import { PosterRenderer } from './PosterRenderer';
 import { BRUSH_FONT, drawRoundedRect, SERIF_FONT, TileCache } from './TileCache';
 
@@ -77,6 +80,9 @@ export class GameAppRenderer {
   private readonly tileCache: TileCache;
   private readonly effects = new EffectSystem();
   private readonly posterRenderer: PosterRenderer;
+  private readonly pvpSession: PvpDuelSession;
+  private readonly taihuangSession: TaihuangSession;
+  private readonly extraRenderer: ExtraModesRenderer;
 
   constructor(
     private readonly platform: IPlatformAdapter,
@@ -89,6 +95,22 @@ export class GameAppRenderer {
   ) {
     this.tileCache = new TileCache(this.platform);
     this.posterRenderer = new PosterRenderer(this.platform, this.assets, this.tileCache);
+    this.pvpSession = new PvpDuelSession(this.save, this.sound);
+    this.taihuangSession = new TaihuangSession(this.save, this.sound);
+    this.extraRenderer = new ExtraModesRenderer(
+      this.platform,
+      this.assets,
+      this.save,
+      this.sound,
+      this.adManager,
+      this.tileCache,
+      this.pvpSession,
+      this.taihuangSession,
+      () => {
+        this.screen = 'home';
+      },
+      (msg) => this.showToast(msg)
+    );
 
     const loginBonus = this.save.claimDailyLoginBonusIfEligible();
     if (loginBonus > 0) {
@@ -113,6 +135,8 @@ export class GameAppRenderer {
       }
       this.effects.consumeEvents(this.session.visualEvents, this.arenaRect, this.boardRect);
       this.effects.update(dt);
+    } else if (this.screen === 'pvp_battle' || this.screen === 'taihuang_battle') {
+      this.extraRenderer.update(this.screen, dt);
     }
   }
 
@@ -129,6 +153,35 @@ export class GameAppRenderer {
       this.renderHomeScreen(ctx, w, h);
     } else if (this.screen === 'battle') {
       this.renderBattleScreen(ctx, w, h);
+    } else if (this.screen === 'pvp_battle') {
+      this.drawFullBackground(ctx, 'bg_pvp', w, h);
+      this.extraRenderer.renderPvpScreen(
+        ctx,
+        w,
+        h,
+        this.animTime,
+        (id, x, y, bw, bh, cb) => this.registerButton(id, x, y, bw, bh, cb),
+        (c, v, x, y, bw, bh, t, s) => this.drawPlaqueButton(c, v, x, y, bw, bh, t, s)
+      );
+    } else if (this.screen === 'taihuang_battle') {
+      this.drawFullBackground(ctx, 'bg_battle', w, h);
+      this.extraRenderer.renderTaihuangScreen(
+        ctx,
+        w,
+        h,
+        this.animTime,
+        (id, x, y, bw, bh, cb) => this.registerButton(id, x, y, bw, bh, cb),
+        (c, v, x, y, bw, bh, t, s) => this.drawPlaqueButton(c, v, x, y, bw, bh, t, s)
+      );
+    } else if (this.screen === 'shop') {
+      this.drawFullBackground(ctx, 'bg_home', w, h);
+      this.extraRenderer.renderShopScreen(
+        ctx,
+        w,
+        h,
+        (id, x, y, bw, bh, cb) => this.registerButton(id, x, y, bw, bh, cb),
+        (c, v, x, y, bw, bh, t, s) => this.drawPlaqueButton(c, v, x, y, bw, bh, t, s)
+      );
     } else if (this.screen === 'talents') {
       this.renderTalentsScreen(ctx, w, h);
     } else if (this.screen === 'codex') {
@@ -443,9 +496,9 @@ export class GameAppRenderer {
       this.screen = 'battle';
     });
 
-    // 多玩法矩阵预告双横牌：【1v1 宗门斗法】 & 【太荒灵数阵】
+    // 三模式矩阵全面启用：【1v1 宗门斗法】 & 【太荒灵数阵】
     const row2Y = row1Y + subH + 8;
-    const miniH = 44;
+    const miniH = 54;
     this.drawPlaqueButton(
       ctx,
       'secondary',
@@ -454,13 +507,15 @@ export class GameAppRenderer {
       subW,
       miniH,
       '宗门斗法 1v1',
-      '双阵人机对推 · 即将开启'
+      `第 ${this.save.data.pvpStage} 阶 · 近远程对推`
     );
-    this.registerButton('mode_pvp_preview', 18, row2Y, subW, miniH, () => {
-      this.sound.playClick();
-      this.showToast('【1v1 宗门斗法】双棋盘对推模式紧随上线！');
+    this.registerButton('mode_pvp_start', 18, row2Y, subW, miniH, () => {
+      this.sound.playUltimateChord();
+      this.pvpSession.startMatch();
+      this.screen = 'pvp_battle';
     });
 
+    const bestTh = this.save.data.bestTaihuangWave;
     this.drawPlaqueButton(
       ctx,
       'secondary',
@@ -469,18 +524,19 @@ export class GameAppRenderer {
       subW,
       miniH,
       '太荒灵数阵',
-      '数字召唤塔防 · 即将开启'
+      bestTh > 0 ? `最高 ${bestTh} 关 · 召唤塔防` : '灵数合成 · 立体仙将塔防'
     );
-    this.registerButton('mode_taihuang_preview', rightSubX, row2Y, subW, miniH, () => {
-      this.sound.playClick();
-      this.showToast('【太荒灵数阵】数字倍增召唤塔防模式紧随上线！');
+    this.registerButton('mode_taihuang_start', rightSubX, row2Y, subW, miniH, () => {
+      this.sound.playUltimateChord();
+      this.taihuangSession.startRun();
+      this.screen = 'taihuang_battle';
     });
 
-    // 底部 4 大核心长留导航玉印：永久道基 | 仙途境界 | 天骄排行 | 属性图鉴
-    const navY = h - 70;
-    const navGap = 8;
-    const navW = (w - 32 - navGap * 3) / 4;
-    const navH = 54;
+    // 底部 5 大核心长留导航玉印：永久道基 | 万宝仙阁 | 仙途境界 | 天骄排行 | 属性图鉴
+    const navY = h - 68;
+    const navGap = 6;
+    const navW = (w - 28 - navGap * 4) / 5;
+    const navH = 52;
     const canUpgradeAny = SECT_TALENTS.some((t) => {
       if (this.save.data.realmIndex < t.unlockRealmIndex) return false;
       const lv = this.save.data.talents[t.id] ?? 0;
@@ -500,6 +556,16 @@ export class GameAppRenderer {
         }
       },
       {
+        id: 'nav_shop',
+        title: '万宝仙阁',
+        sub: '修为商城',
+        dot: this.save.canClaimDailyShopGift(),
+        action: () => {
+          this.sound.playClick();
+          this.screen = 'shop';
+        }
+      },
+      {
         id: 'nav_realm',
         title: '仙途境界',
         sub: `${realm.badge}·渡劫`,
@@ -513,7 +579,7 @@ export class GameAppRenderer {
       {
         id: 'nav_rank',
         title: '天骄排行',
-        sub: '无尽风云榜',
+        sub: '无尽金榜',
         action: () => {
           this.sound.playClick();
           this.screen = 'leaderboard';
@@ -532,26 +598,26 @@ export class GameAppRenderer {
     ];
 
     navItems.forEach((item, idx) => {
-      const nx = 16 + idx * (navW + navGap);
-      drawRoundedRect(ctx, nx, navY, navW, navH, 10);
+      const nx = 14 + idx * (navW + navGap);
+      drawRoundedRect(ctx, nx, navY, navW, navH, 9);
       ctx.fillStyle = 'rgba(243, 237, 226, 0.93)';
       ctx.fill();
       ctx.strokeStyle = PALETTE.boardLine;
-      ctx.lineWidth = 1.3;
+      ctx.lineWidth = 1.2;
       ctx.stroke();
 
       ctx.textAlign = 'center';
-      ctx.font = `bold 13px ${SERIF_FONT}`;
+      ctx.font = `bold 12px ${SERIF_FONT}`;
       ctx.fillStyle = PALETTE.inkChar;
-      ctx.fillText(item.title, nx + navW / 2, navY + 20);
+      ctx.fillText(item.title, nx + navW / 2, navY + 19, navW - 4);
 
-      ctx.font = `11px ${SERIF_FONT}`;
+      ctx.font = `10px ${SERIF_FONT}`;
       ctx.fillStyle = PALETTE.inkMuted;
-      ctx.fillText(item.sub, nx + navW / 2, navY + 38);
+      ctx.fillText(item.sub, nx + navW / 2, navY + 37, navW - 4);
 
       if (item.dot) {
         ctx.beginPath();
-        ctx.arc(nx + navW - 8, navY + 8, 4.5, 0, Math.PI * 2);
+        ctx.arc(nx + navW - 7, navY + 7, 4, 0, Math.PI * 2);
         ctx.fillStyle = PALETTE.cinnabar;
         ctx.fill();
       }
@@ -1049,10 +1115,27 @@ export class GameAppRenderer {
     });
 
     const canUndo = this.session.board.canUndoAutoMerge();
-    const autoBtnW = 86;
-    const autoBtnH = 28;
-    const autoBtnX = w - autoBtnW - 16;
+    const autoBtnW = 70;
+    const autoBtnH = 26;
+    const autoBtnX = w - autoBtnW - 14;
     const autoBtnY = cy - autoBtnH / 2;
+
+    // 丹炉与一键合凡之间：万宝仙阁通用主动道具【⚡雷符】救场键
+    const talCnt = this.save.getThunderTalismanCount();
+    const talW = 62;
+    const talX = autoBtnX - talW - 6;
+    drawRoundedRect(ctx, talX, autoBtnY, talW, autoBtnH, 8);
+    ctx.fillStyle = talCnt > 0 ? '#6D28D9' : PALETTE.boardSlotLocked;
+    ctx.fill();
+    ctx.textAlign = 'center';
+    ctx.font = `bold 10.5px ${SERIF_FONT}`;
+    ctx.fillStyle = '#FAF6EE';
+    ctx.fillText(`⚡雷×${talCnt}`, talX + talW / 2, autoBtnY + autoBtnH / 2);
+    this.registerButton('btn_defense_thunder', talX, autoBtnY, talW, autoBtnH, () => {
+      if (!this.session.castThunderTalisman()) {
+        this.showToast('暂无【紫霄神雷符】，可在主页底部【万宝仙阁】用修为兑换！');
+      }
+    });
 
     drawRoundedRect(ctx, autoBtnX, autoBtnY, autoBtnW, autoBtnH, 8);
     ctx.fillStyle = canUndo ? PALETTE.cinnabar : PALETTE.boardSlotBg;
@@ -1062,9 +1145,9 @@ export class GameAppRenderer {
     ctx.stroke();
 
     ctx.textAlign = 'center';
-    ctx.font = `bold 12px ${SERIF_FONT}`;
+    ctx.font = `bold 11px ${SERIF_FONT}`;
     ctx.fillStyle = canUndo ? '#FAF6EE' : PALETTE.inkChar;
-    ctx.fillText(canUndo ? '撤销合凡' : '一键合凡', autoBtnX + autoBtnW / 2, autoBtnY + autoBtnH / 2);
+    ctx.fillText(canUndo ? '撤销' : '一键合凡', autoBtnX + autoBtnW / 2, autoBtnY + autoBtnH / 2);
 
     this.registerButton('btn_auto_merge', autoBtnX, autoBtnY, autoBtnW, autoBtnH, () => {
       if (this.session.board.canUndoAutoMerge()) {
@@ -3047,6 +3130,59 @@ export class GameAppRenderer {
       }
     }
 
+    // 模式二（1v1 宗门斗法）棋盘拖拽与灵笔改字交互
+    if (
+      this.screen === 'pvp_battle' &&
+      !this.pvpSession.ended &&
+      !this.pvpSession.pendingRevivePrompt &&
+      !this.pvpSession.brushChoices
+    ) {
+      const r = this.extraRenderer.pvpBoardRect;
+      if (px >= r.x && px <= r.x + r.w && py >= r.y && py <= r.y + r.h) {
+        const col = Math.floor(((px - r.x) / r.w) * 5);
+        const row = Math.floor(((py - r.y) / r.h) * 5);
+        const cell = this.pvpSession.playerBoard.getCell(row, col);
+        if (cell && cell.unlocked && cell.tile) {
+          if (this.pvpSession.selectingBrushTarget) {
+            this.pvpSession.openBrushOnCell(cell);
+            return;
+          }
+          this.extraRenderer.pvpDraggingCell = cell;
+          this.extraRenderer.pvpDragX = px;
+          this.extraRenderer.pvpDragY = py;
+          return;
+        }
+      }
+    }
+
+    // 模式三（太荒灵数阵）4×4 立体仙将拖拽合成与灵笔翻倍交互
+    if (
+      this.screen === 'taihuang_battle' &&
+      !this.taihuangSession.ended &&
+      !this.taihuangSession.pendingRevivePrompt
+    ) {
+      const g = this.extraRenderer.thGridRect;
+      if (px >= g.x && px <= g.x + g.w && py >= g.y && py <= g.y + g.h) {
+        const col = Math.floor(((px - g.x) / g.w) * 4);
+        const row = Math.floor(((py - g.y) / g.h) * 4);
+        const cell = this.taihuangSession.cells[row * 4 + col];
+        if (cell && cell.numValue > 0) {
+          this.taihuangSession.inspectedCell = cell;
+          if (this.taihuangSession.selectingBrush) {
+            if (this.taihuangSession.applyBrushDouble(cell)) {
+              this.showToast(`灵笔点化：仙将翻倍升至【${cell.numValue}阶】！`);
+            }
+            return;
+          }
+          this.extraRenderer.thDraggingCell = cell;
+          this.extraRenderer.thDragStart = { x: px, y: py };
+          this.extraRenderer.thDragX = px;
+          this.extraRenderer.thDragY = py;
+          return;
+        }
+      }
+    }
+
     for (let i = this.hitButtons.length - 1; i >= 0; i--) {
       const b = this.hitButtons[i];
       if (px >= b.x && px <= b.x + b.w && py >= b.y && py <= b.y + b.h) {
@@ -3057,6 +3193,16 @@ export class GameAppRenderer {
   }
 
   handlePointerMove(px: number, py: number): void {
+    if (this.extraRenderer.pvpDraggingCell) {
+      this.extraRenderer.pvpDragX = px;
+      this.extraRenderer.pvpDragY = py;
+      return;
+    }
+    if (this.extraRenderer.thDraggingCell) {
+      this.extraRenderer.thDragX = px;
+      this.extraRenderer.thDragY = py;
+      return;
+    }
     if (!this.draggingCell) return;
     this.dragX = px;
     this.dragY = py;
@@ -3065,6 +3211,51 @@ export class GameAppRenderer {
   }
 
   handlePointerUp(px: number, py: number): void {
+    if (this.extraRenderer.pvpDraggingCell) {
+      const from = this.extraRenderer.pvpDraggingCell;
+      this.extraRenderer.pvpDraggingCell = null;
+      if (this.isInsideRect(px, py, this.extraRenderer.pvpMeltRect)) {
+        this.pvpSession.meltCellTile(from);
+        return;
+      }
+      const r = this.extraRenderer.pvpBoardRect;
+      if (px >= r.x && px <= r.x + r.w && py >= r.y && py <= r.y + r.h) {
+        const col = Math.floor(((px - r.x) / r.w) * 5);
+        const row = Math.floor(((py - r.y) / r.h) * 5);
+        const to = this.pvpSession.playerBoard.getCell(row, col);
+        if (to && to.unlocked && to !== from) {
+          this.pvpSession.moveOrMergeCell(from, to);
+        }
+      }
+      return;
+    }
+
+    if (this.extraRenderer.thDraggingCell) {
+      const from = this.extraRenderer.thDraggingCell;
+      this.extraRenderer.thDraggingCell = null;
+      if (
+        Math.hypot(px - this.extraRenderer.thDragStart.x, py - this.extraRenderer.thDragStart.y) < 8
+      ) {
+        this.taihuangSession.inspectedCell = from;
+        this.sound.playClick();
+        return;
+      }
+      if (this.isInsideRect(px, py, this.extraRenderer.thMeltRect)) {
+        this.taihuangSession.meltCell(from);
+        return;
+      }
+      const g = this.extraRenderer.thGridRect;
+      if (px >= g.x && px <= g.x + g.w && py >= g.y && py <= g.y + g.h) {
+        const col = Math.floor(((px - g.x) / g.w) * 4);
+        const row = Math.floor(((py - g.y) / g.h) * 4);
+        const to = this.taihuangSession.cells[row * 4 + col];
+        if (to && to !== from) {
+          this.taihuangSession.moveOrMerge(from, to);
+        }
+      }
+      return;
+    }
+
     if (!this.draggingCell) return;
     const from = this.draggingCell;
     this.draggingCell = null;

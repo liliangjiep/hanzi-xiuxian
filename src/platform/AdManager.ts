@@ -8,7 +8,8 @@ const AD_UNIT_IDS: Record<AdSlotId, string> = {
   BLESS_HIGH_TIER: '',
   BOSS_SPIRIT_PACK: '',
   REVIVE_FURNACE: '',
-  DOUBLE_CULTIVATION: ''
+  DOUBLE_CULTIVATION: '',
+  SHOP_DAILY_GIFT: ''
 };
 
 /**

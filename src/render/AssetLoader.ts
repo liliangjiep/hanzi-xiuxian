@@ -16,7 +16,11 @@ export type AssetKey =
   | 'boss_tortoise'
   | 'boss_tiger'
   | 'boss_demon50'
-  | 'boss_emperor100';
+  | 'boss_emperor100'
+  | 'unit_melee_guard'
+  | 'unit_ranged_sword'
+  | 'unit_ranged_mage'
+  | 'unit_summon_qilin';
 
 const ASSET_PATHS: Record<AssetKey, string> = {
   bg_home: 'assets/bg_home.webp',
@@ -34,7 +38,11 @@ const ASSET_PATHS: Record<AssetKey, string> = {
   boss_tortoise: 'assets/boss_tortoise.png',
   boss_tiger: 'assets/boss_tiger.png',
   boss_demon50: 'assets/boss_demon50.png',
-  boss_emperor100: 'assets/boss_emperor100.png'
+  boss_emperor100: 'assets/boss_emperor100.png',
+  unit_melee_guard: 'assets/unit_melee_guard.png',
+  unit_ranged_sword: 'assets/unit_ranged_sword.png',
+  unit_ranged_mage: 'assets/unit_ranged_mage.png',
+  unit_summon_qilin: 'assets/unit_summon_qilin.png'
 };
 
 export class AssetLoader {

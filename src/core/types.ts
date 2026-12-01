@@ -14,11 +14,22 @@ export type GameMode =
 export type AppScreen =
   | 'home'
   | 'battle'
+  | 'pvp_battle'
+  | 'taihuang_battle'
   | 'talents'
+  | 'shop'
   | 'codex'
   | 'achievements'
   | 'signin'
   | 'leaderboard';
+
+export type AdSlotId =
+  | 'RELIC_TAKE_ALL'
+  | 'BLESS_HIGH_TIER'
+  | 'BOSS_SPIRIT_PACK'
+  | 'REVIVE_FURNACE'
+  | 'DOUBLE_CULTIVATION'
+  | 'SHOP_DAILY_GIFT';
 
 export type CharKind = 'basic' | 'fusion' | 'wildcard';
 
@@ -194,13 +205,6 @@ export interface RelicConfig {
   rarity: '灵' | '玄' | '仙';
   instantEffect?: boolean;
 }
-
-export type AdSlotId =
-  | 'RELIC_TAKE_ALL'
-  | 'BLESS_HIGH_TIER'
-  | 'BOSS_SPIRIT_PACK'
-  | 'REVIVE_FURNACE'
-  | 'DOUBLE_CULTIVATION';
 
 export interface BattleSnapshot {
   version: number;

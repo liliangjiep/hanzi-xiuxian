@@ -166,18 +166,22 @@ export class BattleSession {
     const julingLv = freeze ? 0 : tal.juling;
     const huluLv = freeze ? 0 : tal.hulu;
     const danhuoLv = freeze ? 0 : tal.danhuo;
-    const signBonusBrushes = freeze ? 0 : this.save.consumeBonusBrushForRun();
+    const preBuffs = freeze
+      ? { extraBrushes: 0, hasDaoSeed: false, hasFurnacePill: false }
+      : this.save.consumePreRunShopBuffs();
 
     this.board.reset();
     this.furnace.reset(100 + huluLv * 18 + realm.hpBonusFlat);
+    if (preBuffs.hasFurnacePill) {
+      this.furnace.addShield(Math.round(this.furnace.maxHp * 0.6));
+    }
 
     const safeStartWave = isDaily ? 1 : Math.max(1, startWave);
-    // 若通过章节传送阵从高关起跳，自动补发章节护山灵石并解封对应棋盘格！
     const chapterBonusSpirit = safeStartWave > 1 ? (safeStartWave - 1) * 16 : 0;
     this.spiritStones = 120 + julingLv * 12 + chapterBonusSpirit;
     this.drawCount = 0;
     this.meltProgress = 0;
-    this.brushCount = 1 + Math.floor(danhuoLv / 10) + signBonusBrushes;
+    this.brushCount = 1 + Math.floor(danhuoLv / 10) + preBuffs.extraBrushes;
 
     this.wave = safeStartWave;
     this.endlessMode = mode === 'endless_tower';
@@ -239,6 +243,9 @@ export class BattleSession {
       } else {
         this.board.spawnTileAtEmpty('jian', 1, 2);
         this.board.spawnTileAtEmpty('huo', 1, 7);
+      }
+      if (preBuffs.hasDaoSeed) {
+        this.board.spawnTileAtEmpty('wildcard_dao', 3, 0);
       }
     }
 
@@ -633,6 +640,29 @@ export class BattleSession {
     this.brushChoices = null;
     this.sound.playMerge(false);
     this.refreshIdioms();
+    return true;
+  }
+
+  /** 施放万宝仙阁通用主动法宝：【紫霄神雷符】（全屏必中天雷轰击 + 强制麻痹 3 秒） */
+  castThunderTalisman(): boolean {
+    if (this.runEnded || !this.save.consumeThunderTalisman()) return false;
+    this.sound.playUltimateChord();
+
+    const baseDmg = 160 + this.wave * 65 + this.save.data.realmIndex * 90;
+    const pts: Array<{ x: number; y: number }> = [];
+    for (const e of this.enemies) {
+      e.freezeTimer = Math.max(e.freezeTimer, 3.0);
+      pts.push({ x: e.x, y: e.y });
+      this.damageEnemy(e, e.trait === 'boss' ? baseDmg * 0.75 : baseDmg, 'thunder', true, 0.5, true);
+    }
+
+    this.visualEvents.push({
+      kind: 'idiom_cast',
+      x: 0.5,
+      y: 0.42,
+      idiomName: '紫霄神雷符',
+      color: '#7C3AED'
+    });
     return true;
   }
 

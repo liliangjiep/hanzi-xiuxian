@@ -137,6 +137,38 @@
       "targetSize": [256, 256],
       "size": "1:1",
       "prompt": "Flat Chinese Song-dynasty gongbi fine-line mineral pigment illustration of a supreme Nine-Nether Primordial Dragon Demon Emperor with obsidian-black dragon horns, imperial dark-purple and antique gold dragon scale robe, sovereign menacing front-facing boss portrait, crisp traditional ink brush outline (#1F1B18), museum-grade Chinese mythological mineral gouache, strictly isolated on a flat uniform pure chroma-key green (#00FF00) background, NO floor, NO cast shadow, NO 3D plastic, STRICT RULE: NO text, NO Chinese characters, NO watermark"
+    },
+    {
+      "rawFile": "raw_unit_melee_guard.png",
+      "outFile": "unit_melee_guard.png",
+      "kind": "cutout",
+      "targetSize": [200, 200],
+      "size": "1:1",
+      "prompt": "Stylized 3D carved jade-and-bronze miniature tabletop figurine of a heroic Chinese xianxia heavy-armored body-cultivator vanguard warrior, 35-degree isometric tower-defense unit view, holding a carved bronze tower shield and broad greatsword, matte antique bronze and warm ivory-celadon mineral palette matching Song-dynasty art, soft warm studio lighting with subtle ink contour accents, full body standing pose, strictly isolated on a flat uniform pure chroma-key green (#00FF00) background, NO base pedestal, NO floor, NO drop shadow, NO neon, STRICT RULE: NO text, NO Chinese characters, NO watermark"
+    },
+    {
+      "rawFile": "raw_unit_ranged_sword.png",
+      "outFile": "unit_ranged_sword.png",
+      "kind": "cutout",
+      "targetSize": [200, 200],
+      "size": "1:1",
+      "prompt": "Stylized 3D carved porcelain-and-jade miniature tabletop figurine of a dashing Chinese xianxia immortal swordmaster, 35-degree isometric tower-defense unit view, wearing flowing celadon-white scholar-immortal robes with antique gold sash, two spirit swords hovering beside shoulders, sword-finger casting pose, refined matte ceramic and mineral pigment texture matching Song-dynasty aesthetic, strictly isolated on a flat uniform pure chroma-key green (#00FF00) background, NO base pedestal, NO floor, NO drop shadow, NO neon, STRICT RULE: NO text, NO Chinese characters, NO watermark"
+    },
+    {
+      "rawFile": "raw_unit_ranged_mage.png",
+      "outFile": "unit_ranged_mage.png",
+      "kind": "cutout",
+      "targetSize": [200, 200],
+      "size": "1:1",
+      "prompt": "Stylized 3D carved porcelain-and-jade miniature tabletop figurine of an elegant Chinese xianxia thunder-fire talisman mage, 35-degree isometric tower-defense unit view, wearing muted vermilion cinnabar and indigo-violet Taoist robe, holding a floating antique bronze Bagua mirror and glowing amber spirit orb, refined matte mineral ceramic finish matching Song-dynasty art, strictly isolated on a flat uniform pure chroma-key green (#00FF00) background, NO base pedestal, NO floor, NO drop shadow, NO neon, STRICT RULE: NO text, NO Chinese characters, NO watermark"
+    },
+    {
+      "rawFile": "raw_unit_summon_qilin.png",
+      "outFile": "unit_summon_qilin.png",
+      "kind": "cutout",
+      "targetSize": [224, 224],
+      "size": "1:1",
+      "prompt": "Stylized 3D carved celadon-jade and antique gold miniature mythical Chinese Qilin guardian divine beast figurine, 35-degree isometric tower-defense unit view, majestic antlers, cinnabar flame mane, armored jade scales, noble front-quarter stance, museum-grade carved jade and matte mineral pigment aesthetic, strictly isolated on a flat uniform pure chroma-key green (#00FF00) background, NO base pedestal, NO floor, NO drop shadow, NO neon, STRICT RULE: NO text, NO Chinese characters, NO watermark"
     }
   ]
 }
