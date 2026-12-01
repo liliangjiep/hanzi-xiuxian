@@ -18,9 +18,16 @@ export type AssetKey =
   | 'boss_demon50'
   | 'boss_emperor100'
   | 'unit_melee_guard'
+  | 'unit_melee_blade'
   | 'unit_ranged_sword'
   | 'unit_ranged_mage'
-  | 'unit_summon_qilin';
+  | 'unit_ranged_thunder'
+  | 'unit_ranged_ice'
+  | 'unit_ranged_wind'
+  | 'unit_support_array'
+  | 'unit_summon_qilin'
+  | 'unit_patriarch'
+  | 'sect_sword_tower';
 
 const ASSET_PATHS: Record<AssetKey, string> = {
   bg_home: 'assets/bg_home.webp',
@@ -40,10 +47,50 @@ const ASSET_PATHS: Record<AssetKey, string> = {
   boss_demon50: 'assets/boss_demon50.png',
   boss_emperor100: 'assets/boss_emperor100.png',
   unit_melee_guard: 'assets/unit_melee_guard.png',
+  unit_melee_blade: 'assets/unit_melee_blade.png',
   unit_ranged_sword: 'assets/unit_ranged_sword.png',
   unit_ranged_mage: 'assets/unit_ranged_mage.png',
-  unit_summon_qilin: 'assets/unit_summon_qilin.png'
+  unit_ranged_thunder: 'assets/unit_ranged_thunder.png',
+  unit_ranged_ice: 'assets/unit_ranged_ice.png',
+  unit_ranged_wind: 'assets/unit_ranged_wind.png',
+  unit_support_array: 'assets/unit_support_array.png',
+  unit_summon_qilin: 'assets/unit_summon_qilin.png',
+  unit_patriarch: 'assets/unit_patriarch.png',
+  sect_sword_tower: 'assets/sect_sword_tower.png'
 };
+
+/**
+ * 将八大基础真言、六大绝世融合字与万能道字统一映射至 10 类 3D 玉雕修仙小人模型
+ */
+export function getCharFigurineKey(charKey: string): AssetKey {
+  switch (charKey) {
+    case 'dun':
+    case 'fusion_lian':
+      return 'unit_melee_guard';
+    case 'jian':
+      return 'unit_melee_blade';
+    case 'fusion_yu':
+      return 'unit_ranged_sword';
+    case 'lei':
+    case 'fusion_zhu':
+      return 'unit_ranged_thunder';
+    case 'huo':
+    case 'fusion_fen':
+      return 'unit_ranged_mage';
+    case 'bing':
+    case 'fusion_jie':
+      return 'unit_ranged_ice';
+    case 'feng':
+      return 'unit_ranged_wind';
+    case 'zhen':
+    case 'ju':
+    case 'fusion_xian':
+      return 'unit_support_array';
+    case 'wildcard_dao':
+    default:
+      return 'unit_summon_qilin';
+  }
+}
 
 export class AssetLoader {
   private images = new Map<AssetKey, HTMLImageElement | any>();

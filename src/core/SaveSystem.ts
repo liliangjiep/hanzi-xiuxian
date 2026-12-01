@@ -1,6 +1,9 @@
 import { BALANCE_CONSTANTS } from '../config/featureFlags';
+import { BountyTaskType, getTodayBounties } from '../data/bounties';
+import { getPvpArenaConfig, PvpArenaId } from '../data/pvpArenas';
 import { SHOP_ITEMS, ShopItemId } from '../data/shop';
 import {
+  DIFFICULTY_TIERS,
   getRealmStage,
   REALM_STAGES,
   SECT_TALENTS,
@@ -17,19 +20,39 @@ const SAVE_KEY = 'hx_player_save_v2';
 const SNAPSHOT_KEY = 'hx_battle_snapshot_v2';
 
 export interface PlayerSaveData {
-  cultivation: number; // 三模式唯一核心养成与商城通用货币【修为】
+  cultivation: number; // 全模式唯一核心养成与仙阁通用货币【修为】
   realmIndex: number; // 0..17 炼气 -> 道祖 18 重境界
-  bestWave: number; // 模式一：主线最高关卡
+  bestWave: number; // 模式一：下山镇妖最高关 (1..1500)
   bestEndlessWave: number; // 万劫无尽天梯最高层数
-  pvpStage: number; // 模式二：1v1 宗门斗法当前阶位 (1 -> 100+，每10阶宗主小Boss，50/100阶仙帝大Boss)
-  bestTaihuangWave: number; // 模式三：太荒灵数阵最高镇守波次
+  pvpStage: number; // 模式二：万仙个人论道当前阶位 (1..1500)
+  taihuangStage: number; // 模式三：太荒九曲塔防当前关卡 (1..1500)
+  bestTaihuangWave: number; // 模式三历史最高通关记录
+  selectedArenaId: PvpArenaId; // 个人对战当前选择的修仙古战场
+  selectedDifficulty: number; // 0..4 五阶秘境难度
   dailyBestMap: Record<string, number>;
   lastDailyLoginRewardDate: string;
   signTotalDays: number;
   lastSignDate: string;
-  bonusBrushPool: number; // 灵笔库存
-  shopItems: Record<ShopItemId, number>; // 万宝仙阁购买的通用法宝库存
-  lastFreeShopGiftDate: string; // 万宝仙阁每日免费福袋记录
+  bonusBrushPool: number;
+  shopItems: Record<ShopItemId, number>;
+  lastFreeShopGiftDate: string;
+
+  /**
+   * 一期无广告福利预留计数（按今日日期重置）：
+   * - settleDoubleUsed: 结算额外修为赐福已领次数（一期每日免费3次培养习惯，二期开流量主转无限激励视频）
+   * - supplyDropUsed: 局内仙鹤灵石补给已领次数（一期每日免费3次，二期转激励视频）
+   * - extraShopChestUsed: 仙阁额外秘匣已领次数（一期每日免费1次，二期转激励视频）
+   */
+  welfareDateKey: string;
+  settleWelfareUsedToday: number;
+  supplyWelfareUsedToday: number;
+  extraShopChestUsedToday: number;
+
+  /** 每日宗门悬赏令进度 */
+  bountyDateKey: string;
+  bountyProgress: Record<BountyTaskType, number>;
+  bountyClaimedIds: string[];
+
   tutorialCompleted: boolean;
   talents: Record<TalentId, number>;
   unlockedChars: string[];
@@ -39,38 +62,64 @@ export interface PlayerSaveData {
   muted: boolean;
 }
 
+const DEFAULT_TALENTS: Record<TalentId, number> = {
+  juling: 0,
+  hulu: 0,
+  zaohua: 0,
+  danhuo: 0,
+  jianxin: 0,
+  tiangang: 0,
+  pomo: 0,
+  liuyun: 0,
+  xuanjia: 0,
+  jianta: 0,
+  zhoutian: 0,
+  jindi: 0,
+  yanchu: 0,
+  wanfa: 0,
+  ziqi: 0,
+  wudao: 0
+};
+
+const DEFAULT_BOUNTY_PROGRESS: Record<BountyTaskType, number> = {
+  play_any_waves: 0,
+  fusion_craft: 0,
+  pvp_win_or_tower: 0,
+  taihuang_clear: 0,
+  idiom_trigger: 0
+};
+
 const DEFAULT_SAVE: PlayerSaveData = {
   cultivation: 0,
   realmIndex: 0,
   bestWave: 0,
   bestEndlessWave: 0,
   pvpStage: 1,
+  taihuangStage: 1,
   bestTaihuangWave: 0,
+  selectedArenaId: 'qingyun',
+  selectedDifficulty: 0,
   dailyBestMap: {},
   lastDailyLoginRewardDate: '',
   signTotalDays: 0,
   lastSignDate: '',
-  bonusBrushPool: 0,
+  bonusBrushPool: 1,
   shopItems: {
     item_brush: 0,
-    item_thunder_talisman: 1, // 初入山门赠 1 张紫霄神雷符体验清屏救场
+    item_thunder_talisman: 1,
     item_dao_seed: 0,
     item_furnace_pill: 0
   },
   lastFreeShopGiftDate: '',
+  welfareDateKey: '',
+  settleWelfareUsedToday: 0,
+  supplyWelfareUsedToday: 0,
+  extraShopChestUsedToday: 0,
+  bountyDateKey: '',
+  bountyProgress: { ...DEFAULT_BOUNTY_PROGRESS },
+  bountyClaimedIds: [],
   tutorialCompleted: false,
-  talents: {
-    juling: 0,
-    hulu: 0,
-    zaohua: 0,
-    danhuo: 0,
-    jianxin: 0,
-    tiangang: 0,
-    pomo: 0,
-    yanchu: 0,
-    zhoutian: 0,
-    wudao: 0
-  },
+  talents: { ...DEFAULT_TALENTS },
   unlockedChars: ['jian', 'huo', 'lei', 'bing', 'feng', 'dun', 'zhen', 'ju'],
   unlockedIdioms: [],
   totalRuns: 0,
@@ -83,6 +132,7 @@ export class SaveSystem {
 
   constructor(private readonly platform: IPlatformAdapter) {
     this.data = this.load();
+    this.ensureDailyCyclesFresh();
   }
 
   private load(): PlayerSaveData {
@@ -93,13 +143,18 @@ export class SaveSystem {
       return {
         ...cloneObj(DEFAULT_SAVE),
         ...parsed,
+        taihuangStage: Math.max(1, parsed.taihuangStage ?? (parsed.bestTaihuangWave ? parsed.bestTaihuangWave + 1 : 1)),
         shopItems: {
           ...DEFAULT_SAVE.shopItems,
           ...(parsed.shopItems ?? {})
         },
         talents: {
-          ...DEFAULT_SAVE.talents,
+          ...DEFAULT_TALENTS,
           ...(parsed.talents ?? {})
+        },
+        bountyProgress: {
+          ...DEFAULT_BOUNTY_PROGRESS,
+          ...(parsed.bountyProgress ?? {})
         }
       };
     } catch {
@@ -111,6 +166,118 @@ export class SaveSystem {
     this.platform.setStorage(SAVE_KEY, JSON.stringify(this.data));
   }
 
+  /** 跨天自动重置每日宗门悬赏令与一期免费福利次数 */
+  ensureDailyCyclesFresh(): void {
+    const today = SeededRng.getTodayKey();
+    let dirty = false;
+    if (this.data.welfareDateKey !== today) {
+      this.data.welfareDateKey = today;
+      this.data.settleWelfareUsedToday = 0;
+      this.data.supplyWelfareUsedToday = 0;
+      this.data.extraShopChestUsedToday = 0;
+      dirty = true;
+    }
+    if (this.data.bountyDateKey !== today) {
+      this.data.bountyDateKey = today;
+      this.data.bountyProgress = { ...DEFAULT_BOUNTY_PROGRESS };
+      this.data.bountyClaimedIds = [];
+      dirty = true;
+    }
+    if (dirty) this.persist();
+  }
+
+  /** 记录每日悬赏进度 */
+  addBountyProgress(type: BountyTaskType, amount = 1): void {
+    this.ensureDailyCyclesFresh();
+    this.data.bountyProgress[type] = (this.data.bountyProgress[type] ?? 0) + amount;
+    this.persist();
+  }
+
+  hasUnclaimedBounty(): boolean {
+    this.ensureDailyCyclesFresh();
+    const list = getTodayBounties(this.data.bountyDateKey);
+    return list.some(
+      (q) =>
+        (this.data.bountyProgress[q.type] ?? 0) >= q.target &&
+        !this.data.bountyClaimedIds.includes(q.id)
+    );
+  }
+
+  claimBounty(questId: string, mult = 1): string | null {
+    this.ensureDailyCyclesFresh();
+    const q = getTodayBounties(this.data.bountyDateKey).find((x) => x.id === questId);
+    if (!q) return null;
+    if ((this.data.bountyProgress[q.type] ?? 0) < q.target) return null;
+    if (this.data.bountyClaimedIds.includes(q.id)) return null;
+
+    this.data.bountyClaimedIds.push(q.id);
+    const cult = Math.round(q.rewardCultivation * mult);
+    this.data.cultivation += cult;
+    if (q.rewardTalisman > 0) {
+      this.data.shopItems.item_thunder_talisman =
+        (this.data.shopItems.item_thunder_talisman ?? 0) + q.rewardTalisman;
+    }
+    if (q.rewardBrush > 0) {
+      this.data.bonusBrushPool += q.rewardBrush;
+    }
+    this.persist();
+    return `悬赏达成！获 +${cult} 修为${q.rewardTalisman ? ' · 神雷符+1' : ''}${q.rewardBrush ? ' · 灵笔+1' : ''}`;
+  }
+
+  /** 一期免费结算赐福剩余次数（每日 3 次） */
+  getRemainingSettleWelfare(): number {
+    this.ensureDailyCyclesFresh();
+    return Math.max(0, 3 - this.data.settleWelfareUsedToday);
+  }
+
+  consumeSettleWelfareBonus(baseEarned: number, isAdVideo: boolean): number {
+    this.ensureDailyCyclesFresh();
+    if (!isAdVideo && this.getRemainingSettleWelfare() <= 0) return 0;
+    if (!isAdVideo) this.data.settleWelfareUsedToday += 1;
+    const extra = Math.max(15, Math.round(baseEarned * (isAdVideo ? 1.0 : 0.5)));
+    this.data.cultivation += extra;
+    this.persist();
+    return extra;
+  }
+
+  /** 一期局内仙鹤补给剩余次数（每日 3 次） */
+  getRemainingSupplyWelfare(): number {
+    this.ensureDailyCyclesFresh();
+    return Math.max(0, 3 - this.data.supplyWelfareUsedToday);
+  }
+
+  consumeSupplyWelfare(isAdVideo: boolean): boolean {
+    this.ensureDailyCyclesFresh();
+    if (!isAdVideo && this.getRemainingSupplyWelfare() <= 0) return false;
+    if (!isAdVideo) this.data.supplyWelfareUsedToday += 1;
+    this.persist();
+    return true;
+  }
+
+  /** 选择个人对战古战场（需达到对应境界） */
+  selectPvpArena(arenaId: PvpArenaId): boolean {
+    const cfg = getPvpArenaConfig(arenaId);
+    if (this.data.realmIndex < cfg.unlockRealmIndex) return false;
+    this.data.selectedArenaId = arenaId;
+    this.persist();
+    return true;
+  }
+
+  /** 选择秘境难度（0..4，需达到对应境界） */
+  selectDifficulty(tier: number): boolean {
+    const cfg = DIFFICULTY_TIERS[tier];
+    if (!cfg || this.data.realmIndex < cfg.unlockRealmIndex) return false;
+    this.data.selectedDifficulty = tier;
+    this.persist();
+    return true;
+  }
+
+  getActiveDifficultyConfig() {
+    const cfg = DIFFICULTY_TIERS[this.data.selectedDifficulty] ?? DIFFICULTY_TIERS[0];
+    if (this.data.realmIndex < cfg.unlockRealmIndex) return DIFFICULTY_TIERS[0];
+    return cfg;
+  }
+
   markTutorialCompleted(): void {
     if (!this.data.tutorialCompleted) {
       this.data.tutorialCompleted = true;
@@ -118,7 +285,7 @@ export class SaveSystem {
     }
   }
 
-  /** 三模式最高综合闯关层数（均可推进 18 重境界渡劫条件！） */
+  /** 三模式最高综合闯关层数（1~1500关均可推进 18 重境界渡劫条件！） */
   getHighestWaveOverall(): number {
     return Math.max(
       this.data.bestWave,
@@ -158,7 +325,6 @@ export class SaveSystem {
     return reward;
   }
 
-  /** 万宝仙阁购买法宝（消耗修为） */
   buyShopItem(itemId: ShopItemId): 'ok' | 'max_stack' | 'no_cultivation' {
     const cfg = SHOP_ITEMS.find((i) => i.id === itemId);
     if (!cfg) return 'max_stack';
@@ -195,7 +361,23 @@ export class SaveSystem {
     return '获赠【紫霄神雷符×1】+【朱砂灵笔×1】';
   }
 
-  /** 开局自动消耗已备好的下局增益法宝（先天道种 & 护炉金钟丹） */
+  canClaimExtraShopChest(): boolean {
+    this.ensureDailyCyclesFresh();
+    return this.data.extraShopChestUsedToday < 1;
+  }
+
+  claimExtraShopChest(isAdVideo: boolean): string | null {
+    this.ensureDailyCyclesFresh();
+    if (!isAdVideo && this.data.extraShopChestUsedToday >= 1) return null;
+    this.data.extraShopChestUsedToday += 1;
+    const cult = isAdVideo ? 160 : 90;
+    this.data.cultivation += cult;
+    this.data.shopItems.item_thunder_talisman =
+      (this.data.shopItems.item_thunder_talisman ?? 0) + 1;
+    this.persist();
+    return `仙尊秘匣开启！获 +${cult} 修为 +【紫霄神雷符×1】`;
+  }
+
   consumePreRunShopBuffs(): {
     extraBrushes: number;
     hasDaoSeed: boolean;
@@ -306,68 +488,102 @@ export class SaveSystem {
     return 'ok';
   }
 
-  unlockChar(charKey: string): boolean {
-    if (this.data.unlockedChars.includes(charKey)) return false;
-    this.data.unlockedChars.push(charKey);
+  recordShare(): void {
+    this.data.totalShares += 1;
     this.persist();
-    return true;
   }
 
-  unlockIdiom(idiomId: string): boolean {
-    if (this.data.unlockedIdioms.includes(idiomId)) return false;
-    this.data.unlockedIdioms.push(idiomId);
-    this.persist();
-    return true;
+  unlockChar(key: string): void {
+    this.unlockEntry('char', key);
   }
 
-  /** 三模式统一产出修为结算（守炉 / 无尽 / 同题 / 1v1斗法 / 太荒灵数阵） */
+  unlockIdiom(id: string): void {
+    this.unlockEntry('idiom', id);
+  }
+
+  unlockEntry(kind: 'char' | 'idiom', key: string): void {
+    const list = kind === 'char' ? this.data.unlockedChars : this.data.unlockedIdioms;
+    if (!list.includes(key)) {
+      list.push(key);
+      if (kind === 'char' && key.startsWith('fusion_')) {
+        this.addBountyProgress('fusion_craft', 1);
+      } else if (kind === 'idiom') {
+        this.addBountyProgress('idiom_trigger', 1);
+      }
+      this.persist();
+    }
+  }
+
+  /**
+   * 结算本局并统一发放【修为】（结合秘境难度倍率 / 古战场倍率 / 大道造化道基加成）
+   */
   recordRunEnd(
-    waveOrStageReached: number,
-    mode: 'defense' | 'endless_tower' | 'daily_seed' | 'pvp_duel' | 'taihuang_num',
-    pvpWon = false
+    reachedWave: number,
+    mode:
+      | 'defense'
+      | 'endless_tower'
+      | 'daily_seed'
+      | 'pvp_duel'
+      | 'taihuang_num',
+    pvpWon = false,
+    extraMult = 1.0
   ): number {
     this.data.totalRuns += 1;
-    if (mode === 'endless_tower') {
-      if (waveOrStageReached > this.data.bestEndlessWave) {
-        this.data.bestEndlessWave = waveOrStageReached;
-      }
-    } else if (mode === 'daily_seed') {
-      const today = SeededRng.getTodayKey();
-      const prev = this.data.dailyBestMap[today] ?? 0;
-      if (waveOrStageReached > prev) {
-        this.data.dailyBestMap[today] = waveOrStageReached;
+    this.addBountyProgress('play_any_waves', Math.max(1, Math.min(10, reachedWave)));
+
+    if (mode === 'daily_seed') {
+      const key = SeededRng.getTodayKey();
+      const prev = this.data.dailyBestMap[key] ?? 0;
+      if (reachedWave > prev) this.data.dailyBestMap[key] = reachedWave;
+    } else if (mode === 'endless_tower') {
+      if (reachedWave > this.data.bestEndlessWave) {
+        this.data.bestEndlessWave = reachedWave;
       }
     } else if (mode === 'pvp_duel') {
-      if (pvpWon && waveOrStageReached >= this.data.pvpStage) {
-        this.data.pvpStage = waveOrStageReached + 1;
+      if (pvpWon) {
+        this.data.pvpStage = Math.min(1500, Math.max(this.data.pvpStage, reachedWave + 1));
+        this.addBountyProgress('pvp_win_or_tower', 1);
       }
     } else if (mode === 'taihuang_num') {
-      if (waveOrStageReached > this.data.bestTaihuangWave) {
-        this.data.bestTaihuangWave = waveOrStageReached;
+      if (reachedWave > this.data.bestTaihuangWave) {
+        this.data.bestTaihuangWave = reachedWave;
       }
     } else {
-      if (waveOrStageReached > this.data.bestWave) {
-        this.data.bestWave = waveOrStageReached;
+      if (reachedWave > this.data.bestWave) {
+        this.data.bestWave = reachedWave;
+      }
+      if (reachedWave > this.data.bestEndlessWave) {
+        this.data.bestEndlessWave = reachedWave;
       }
     }
 
-    const wudaoMult = 1 + (this.data.talents.wudao ?? 0) * 0.06 + this.data.realmIndex * 0.08;
-    const baseBonus = mode === 'pvp_duel' ? (pvpWon ? 48 + waveOrStageReached * 14 : 18 + waveOrStageReached * 5) : 0;
-    const raw =
+    const wudaoBonus = 1 + (this.data.talents.wudao ?? 0) * 0.06;
+    const diffMult = this.getActiveDifficultyConfig().cultivationMult;
+    const modeMult =
+      mode === 'endless_tower'
+        ? 1.25 * diffMult
+        : mode === 'pvp_duel'
+          ? (pvpWon ? 1.55 : 0.72) * extraMult
+          : mode === 'taihuang_num'
+            ? 1.3 * diffMult * extraMult
+            : 1.0 * diffMult;
+
+    const baseGain =
       mode === 'pvp_duel'
-        ? baseBonus
-        : Math.max(15, waveOrStageReached * 8 + Math.pow(waveOrStageReached, 1.38) * 2.2);
-    const earned = Math.round(raw * wudaoMult);
+        ? 36 + reachedWave * 16 + Math.pow(reachedWave, 1.32) * 3.5
+        : reachedWave * 9 + Math.floor(Math.pow(reachedWave, 1.35) * 1.9);
+
+    const earned = Math.max(12, Math.round(baseGain * modeMult * wudaoBonus));
     this.data.cultivation += earned;
     this.persist();
     this.syncCloudLeaderboard();
     return earned;
   }
 
-  syncCloudLeaderboard(): void {
+  private syncCloudLeaderboard(): void {
     const today = SeededRng.getTodayKey();
     this.platform.reportCloudRank?.(
-      this.getHighestWaveOverall(),
+      Math.max(this.data.bestWave, this.data.bestEndlessWave, this.data.bestTaihuangWave),
       this.data.realmIndex,
       this.data.dailyBestMap[today] ?? 0
     );
@@ -381,11 +597,7 @@ export class SaveSystem {
     const raw = this.platform.getStorage(SNAPSHOT_KEY);
     if (!raw) return null;
     try {
-      const parsed = JSON.parse(raw) as BattleSnapshot;
-      if (parsed && parsed.version === 2 && Array.isArray(parsed.cells)) {
-        return parsed;
-      }
-      return null;
+      return JSON.parse(raw) as BattleSnapshot;
     } catch {
       return null;
     }
@@ -396,6 +608,6 @@ export class SaveSystem {
   }
 }
 
-function cloneObj<T>(obj: T): T {
-  return JSON.parse(JSON.stringify(obj));
+function cloneObj<T>(v: T): T {
+  return JSON.parse(JSON.stringify(v));
 }

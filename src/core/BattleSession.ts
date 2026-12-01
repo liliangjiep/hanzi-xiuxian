@@ -140,6 +140,8 @@ export class BattleSession {
   public victory = false;
   public endSummaryText = '';
   public earnedCultivation = 0;
+  public welfareBonusClaimed = false;
+  public supplyUsedInRun = false;
   public almostIdiomHint = '';
   private runStartTime = 0;
   private deadlockReportedInWave = false;
@@ -208,6 +210,8 @@ export class BattleSession {
     this.runEnded = false;
     this.victory = false;
     this.earnedCultivation = 0;
+    this.welfareBonusClaimed = false;
+    this.supplyUsedInRun = false;
     this.almostIdiomHint = '';
     this.runStartTime = Date.now();
     this.save.clearBattleSnapshot();
@@ -310,6 +314,24 @@ export class BattleSession {
     this.pendingRevivePrompt = false;
     this.furnace.hp = 0;
     this.finishRun(false, '妖潮破阵，兵解归宗结算修为');
+  }
+
+  /** 局内仙鹤赐灵福利（预留 BOSS_SPIRIT_PACK 激励视频位） */
+  grantSpiritSupplyWelfare(isAdVideo: boolean): void {
+    if (this.supplyUsedInRun) return;
+    this.supplyUsedInRun = true;
+    const bonus = isAdVideo ? 150 : 90;
+    this.spiritStones += bonus;
+    this.board.spawnTileAtEmpty(isAdVideo ? 'wildcard_dao' : 'jian', 2, 0);
+    this.refreshIdioms();
+    this.sound.playUltimateChord();
+    this.visualEvents.push({
+      kind: 'furnace_nova',
+      x: 0.5,
+      y: 0.85,
+      text: `仙鹤赐灵 +${bonus}灵石！`,
+      color: '#D97706'
+    });
   }
 
   private checkTutorialProgressAfterMerge(): void {

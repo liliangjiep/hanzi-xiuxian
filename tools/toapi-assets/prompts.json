@@ -169,6 +169,62 @@
       "targetSize": [224, 224],
       "size": "1:1",
       "prompt": "Stylized 3D carved celadon-jade and antique gold miniature mythical Chinese Qilin guardian divine beast figurine, 35-degree isometric tower-defense unit view, majestic antlers, cinnabar flame mane, armored jade scales, noble front-quarter stance, museum-grade carved jade and matte mineral pigment aesthetic, strictly isolated on a flat uniform pure chroma-key green (#00FF00) background, NO base pedestal, NO floor, NO drop shadow, NO neon, STRICT RULE: NO text, NO Chinese characters, NO watermark"
+    },
+    {
+      "rawFile": "raw_unit_melee_blade.png",
+      "outFile": "unit_melee_blade.png",
+      "kind": "cutout",
+      "targetSize": [192, 192],
+      "size": "1:1",
+      "prompt": "Stylized 3D carved porcelain-and-bronze miniature tabletop figurine of an agile Chinese xianxia melee sword-hero disciple, 35-degree isometric tower-defense unit view, dynamic forward slash stance wielding a broad antique青铜-and-jade heavy greatsword with cinnabar tassel, slate-blue and warm ivory martial tunic, refined matte mineral ceramic finish matching Song-dynasty art, strictly isolated on a flat uniform pure chroma-key green (#00FF00) background, NO base pedestal, NO floor, NO drop shadow, NO neon, STRICT RULE: NO text, NO Chinese characters, NO watermark"
+    },
+    {
+      "rawFile": "raw_unit_ranged_thunder.png",
+      "outFile": "unit_ranged_thunder.png",
+      "kind": "cutout",
+      "targetSize": [192, 192],
+      "size": "1:1",
+      "prompt": "Stylized 3D carved porcelain-and-jade miniature tabletop figurine of a majestic Chinese xianxia purple-heaven thunder master, 35-degree isometric tower-defense unit view, wearing deep royal violet and matte antique gold Taoist vestments, raising an ancient bronze thunder drum mallet and crackling violet jade seal, refined matte ceramic and mineral pigment texture matching Song-dynasty art, strictly isolated on a flat uniform pure chroma-key green (#00FF00) background, NO base pedestal, NO floor, NO drop shadow, NO neon, STRICT RULE: NO text, NO Chinese characters, NO watermark"
+    },
+    {
+      "rawFile": "raw_unit_ranged_ice.png",
+      "outFile": "unit_ranged_ice.png",
+      "kind": "cutout",
+      "targetSize": [192, 192],
+      "size": "1:1",
+      "prompt": "Stylized 3D carved white-jade and porcelain miniature tabletop figurine of an ethereal Chinese xianxia frost-immortal fairy maiden, 35-degree isometric tower-defense unit view, flowing pale glacier-blue and moonlight-ivory silk robes, holding a translucent celadon-ice flute and crystalline lotus, refined matte mineral gouache ceramic finish matching Song-dynasty art, strictly isolated on a flat uniform pure chroma-key green (#00FF00) background, NO base pedestal, NO floor, NO drop shadow, NO neon, STRICT RULE: NO text, NO Chinese characters, NO watermark"
+    },
+    {
+      "rawFile": "raw_unit_ranged_wind.png",
+      "outFile": "unit_ranged_wind.png",
+      "kind": "cutout",
+      "targetSize": [192, 192],
+      "size": "1:1",
+      "prompt": "Stylized 3D carved celadon-jade and bronze miniature tabletop figurine of a swift Chinese xianxia gale-wind spirit archer, 35-degree isometric tower-defense unit view, wearing teal-jade feathered cloak and warm parchment armor, drawing a carved jade-wing longbow with glowing wind arrow, refined matte mineral ceramic finish matching Song-dynasty art, strictly isolated on a flat uniform pure chroma-key green (#00FF00) background, NO base pedestal, NO floor, NO drop shadow, NO neon, STRICT RULE: NO text, NO Chinese characters, NO watermark"
+    },
+    {
+      "rawFile": "raw_unit_support_array.png",
+      "outFile": "unit_support_array.png",
+      "kind": "cutout",
+      "targetSize": [192, 192],
+      "size": "1:1",
+      "prompt": "Stylized 3D carved warm-jade and antique gold miniature tabletop figurine of a serene Chinese xianxia Bagua formation sage acolyte, 35-degree isometric tower-defense unit view, seated cross-legged holding a luminous golden spirit-gathering gourd vase with floating bronze compass rings, warm ochre and ivory robes, refined matte ceramic finish matching Song-dynasty art, strictly isolated on a flat uniform pure chroma-key green (#00FF00) background, NO base pedestal, NO floor, NO drop shadow, NO neon, STRICT RULE: NO text, NO Chinese characters, NO watermark"
+    },
+    {
+      "rawFile": "raw_unit_patriarch.png",
+      "outFile": "unit_patriarch.png",
+      "kind": "cutout",
+      "targetSize": [240, 240],
+      "size": "1:1",
+      "prompt": "Stylized 3D carved imperial white-jade and matte gold miniature figurine of a supreme Chinese xianxia Grand Sect Patriarch ancestor in divine avatar form, 35-degree isometric view, long flowing silver beard, ornate cinnabar-red and antique gold sovereign crane robe, golden halo ring of five ancient bronze greatswords floating behind his back, awe-inspiring aura, museum-grade carved jade aesthetic, strictly isolated on a flat uniform pure chroma-key green (#00FF00) background, NO base pedestal, NO floor, NO drop shadow, NO neon, STRICT RULE: NO text, NO Chinese characters, NO watermark"
+    },
+    {
+      "rawFile": "raw_sect_sword_tower.png",
+      "outFile": "sect_sword_tower.png",
+      "kind": "cutout",
+      "targetSize": [200, 220],
+      "size": "1:1",
+      "prompt": "Stylized 3D carved celadon-jade, dark timber, and antique bronze miniature Chinese xianxia sect defense flying-sword pagoda watchtower, 35-degree isometric tower-defense building view, upturned Song-dynasty tile eaves, glowing golden giant spirit sword suspended vertically above the roof spire, compact symmetrical architecture, matte mineral pigment finish, strictly isolated on a flat uniform pure chroma-key green (#00FF00) background, NO ground base, NO drop shadow, NO neon, STRICT RULE: NO text, NO Chinese characters, NO watermark"
     }
   ]
 }

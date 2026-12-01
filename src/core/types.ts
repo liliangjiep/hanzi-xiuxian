@@ -21,6 +21,7 @@ export type AppScreen =
   | 'codex'
   | 'achievements'
   | 'signin'
+  | 'bounty'
   | 'leaderboard';
 
 export type AdSlotId =
@@ -29,7 +30,8 @@ export type AdSlotId =
   | 'BOSS_SPIRIT_PACK'
   | 'REVIVE_FURNACE'
   | 'DOUBLE_CULTIVATION'
-  | 'SHOP_DAILY_GIFT';
+  | 'SHOP_DAILY_GIFT'
+  | 'BOUNTY_BONUS';
 
 export type CharKind = 'basic' | 'fusion' | 'wildcard';
 

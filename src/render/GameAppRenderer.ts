@@ -18,7 +18,9 @@ import { ELEMENT_META, getWeaknessHint } from '../data/elements';
 import { IDIOMS } from '../data/idioms';
 import { buildLeaderboard, LeaderboardTab } from '../data/leaderboard';
 import { PALETTE, TIER_STYLES } from '../data/palette';
+import { getPvpArenaConfig } from '../data/pvpArenas';
 import {
+  getRealmAvatarPower,
   getRealmStage,
   REALM_STAGES,
   SECT_TALENTS,
@@ -107,7 +109,11 @@ export class GameAppRenderer {
       this.pvpSession,
       this.taihuangSession,
       () => {
+        this.inBattleGuideOpen = false;
         this.screen = 'home';
+      },
+      () => {
+        this.inBattleGuideOpen = true;
       },
       (msg) => this.showToast(msg)
     );
@@ -136,7 +142,9 @@ export class GameAppRenderer {
       this.effects.consumeEvents(this.session.visualEvents, this.arenaRect, this.boardRect);
       this.effects.update(dt);
     } else if (this.screen === 'pvp_battle' || this.screen === 'taihuang_battle') {
-      this.extraRenderer.update(this.screen, dt);
+      if (!this.inBattleGuideOpen) {
+        this.extraRenderer.update(this.screen, dt);
+      }
     }
   }
 
@@ -163,6 +171,9 @@ export class GameAppRenderer {
         (id, x, y, bw, bh, cb) => this.registerButton(id, x, y, bw, bh, cb),
         (c, v, x, y, bw, bh, t, s) => this.drawPlaqueButton(c, v, x, y, bw, bh, t, s)
       );
+      if (this.inBattleGuideOpen) {
+        this.renderCodexScreen(ctx, w, h, true);
+      }
     } else if (this.screen === 'taihuang_battle') {
       this.drawFullBackground(ctx, 'bg_battle', w, h);
       this.extraRenderer.renderTaihuangScreen(
@@ -173,6 +184,9 @@ export class GameAppRenderer {
         (id, x, y, bw, bh, cb) => this.registerButton(id, x, y, bw, bh, cb),
         (c, v, x, y, bw, bh, t, s) => this.drawPlaqueButton(c, v, x, y, bw, bh, t, s)
       );
+      if (this.inBattleGuideOpen) {
+        this.renderCodexScreen(ctx, w, h, true);
+      }
     } else if (this.screen === 'shop') {
       this.drawFullBackground(ctx, 'bg_home', w, h);
       this.extraRenderer.renderShopScreen(
@@ -181,6 +195,14 @@ export class GameAppRenderer {
         h,
         (id, x, y, bw, bh, cb) => this.registerButton(id, x, y, bw, bh, cb),
         (c, v, x, y, bw, bh, t, s) => this.drawPlaqueButton(c, v, x, y, bw, bh, t, s)
+      );
+    } else if (this.screen === 'bounty') {
+      this.drawFullBackground(ctx, 'bg_home', w, h);
+      this.extraRenderer.renderBountyScreen(
+        ctx,
+        w,
+        h,
+        (id, x, y, bw, bh, cb) => this.registerButton(id, x, y, bw, bh, cb)
       );
     } else if (this.screen === 'talents') {
       this.renderTalentsScreen(ctx, w, h);
@@ -230,7 +252,7 @@ export class GameAppRenderer {
     const topY = Math.max(12, h * 0.02);
 
     // 左上：境界尊号玉牒（点击直达 18 重境界突破页）
-    const realmBoxW = Math.min(212, w - 134);
+    const realmBoxW = Math.min(182, w - 186);
     drawRoundedRect(ctx, 14, topY, realmBoxW, 40, 20);
     ctx.fillStyle = 'rgba(243, 237, 226, 0.9)';
     ctx.fill();
@@ -271,23 +293,48 @@ export class GameAppRenderer {
       this.screen = 'achievements';
     });
 
-    // 右上并列：【七日签到】 + 【仙乐/静音】
+    // 右上并列：【悬赏令】 + 【签到礼】 + 【仙乐/静音】
     const signCanClaim = this.save.canSignToday();
-    const signBtnW = 54;
-    const signBtnX = w - 14 - 38 - 8 - signBtnW;
-    drawRoundedRect(ctx, signBtnX, topY + 2, signBtnW, 36, 10);
+    const bountyReady = this.save.hasUnclaimedBounty();
+    const signBtnW = 48;
+    const signBtnX = w - 12 - 36 - 5 - signBtnW;
+    const bountyBtnW = 48;
+    const bountyBtnX = signBtnX - 5 - bountyBtnW;
+
+    drawRoundedRect(ctx, bountyBtnX, topY + 2, bountyBtnW, 36, 9);
+    ctx.fillStyle = bountyReady ? PALETTE.cinnabar : 'rgba(243, 237, 226, 0.9)';
+    ctx.fill();
+    ctx.strokeStyle = PALETTE.boardLine;
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+    ctx.textAlign = 'center';
+    ctx.font = `bold 11.5px ${SERIF_FONT}`;
+    ctx.fillStyle = bountyReady ? '#FAF6EE' : PALETTE.inkChar;
+    ctx.fillText('悬赏令', bountyBtnX + bountyBtnW / 2, topY + 20);
+    if (bountyReady) {
+      ctx.beginPath();
+      ctx.arc(bountyBtnX + bountyBtnW - 5, topY + 6, 4, 0, Math.PI * 2);
+      ctx.fillStyle = '#FDE68A';
+      ctx.fill();
+    }
+    this.registerButton('btn_open_bounty', bountyBtnX, topY + 2, bountyBtnW, 36, () => {
+      this.sound.playClick();
+      this.screen = 'bounty';
+    });
+
+    drawRoundedRect(ctx, signBtnX, topY + 2, signBtnW, 36, 9);
     ctx.fillStyle = signCanClaim ? PALETTE.cinnabar : 'rgba(243, 237, 226, 0.9)';
     ctx.fill();
     ctx.strokeStyle = PALETTE.boardLine;
     ctx.lineWidth = 1.2;
     ctx.stroke();
     ctx.textAlign = 'center';
-    ctx.font = `bold 12px ${SERIF_FONT}`;
+    ctx.font = `bold 11.5px ${SERIF_FONT}`;
     ctx.fillStyle = signCanClaim ? '#FAF6EE' : PALETTE.inkChar;
     ctx.fillText('签到礼', signBtnX + signBtnW / 2, topY + 20);
     if (signCanClaim) {
       ctx.beginPath();
-      ctx.arc(signBtnX + signBtnW - 6, topY + 6, 4.5, 0, Math.PI * 2);
+      ctx.arc(signBtnX + signBtnW - 5, topY + 6, 4, 0, Math.PI * 2);
       ctx.fillStyle = '#FDE68A';
       ctx.fill();
     }
@@ -296,15 +343,15 @@ export class GameAppRenderer {
       this.screen = 'signin';
     });
 
-    const muteX = w - 52;
-    drawRoundedRect(ctx, muteX, topY + 2, 38, 36, 10);
+    const muteX = w - 48;
+    drawRoundedRect(ctx, muteX, topY + 2, 36, 36, 9);
     ctx.fillStyle = 'rgba(243, 237, 226, 0.9)';
     ctx.fill();
     ctx.strokeStyle = PALETTE.boardLine;
     ctx.stroke();
-    ctx.font = `bold 12px ${SERIF_FONT}`;
+    ctx.font = `bold 11.5px ${SERIF_FONT}`;
     ctx.fillStyle = this.save.data.muted ? PALETTE.inkSubtle : PALETTE.inkChar;
-    ctx.fillText(this.save.data.muted ? '静音' : '仙乐', muteX + 19, topY + 20);
+    ctx.fillText(this.save.data.muted ? '静音' : '仙乐', muteX + 18, topY + 20);
     this.registerButton('toggle_mute', muteX, topY + 2, 38, 36, () => {
       this.save.data.muted = !this.save.data.muted;
       this.sound.setMuted(this.save.data.muted);
@@ -496,9 +543,10 @@ export class GameAppRenderer {
       this.screen = 'battle';
     });
 
-    // 三模式矩阵全面启用：【1v1 宗门斗法】 & 【太荒灵数阵】
+    // 三模式矩阵全面启用：【万仙个人论道】 & 【太荒九曲塔防】
     const row2Y = row1Y + subH + 8;
     const miniH = 54;
+    const curArena = getPvpArenaConfig(this.save.data.selectedArenaId);
     this.drawPlaqueButton(
       ctx,
       'secondary',
@@ -506,8 +554,8 @@ export class GameAppRenderer {
       row2Y,
       subW,
       miniH,
-      '宗门斗法 1v1',
-      `第 ${this.save.data.pvpStage} 阶 · 近远程对推`
+      '万仙论道 1v1',
+      `第 ${this.save.data.pvpStage} 阶 · ${curArena.name.slice(0, 4)}`
     );
     this.registerButton('mode_pvp_start', 18, row2Y, subW, miniH, () => {
       this.sound.playUltimateChord();
@@ -515,7 +563,7 @@ export class GameAppRenderer {
       this.screen = 'pvp_battle';
     });
 
-    const bestTh = this.save.data.bestTaihuangWave;
+    const thStage = this.save.data.taihuangStage;
     this.drawPlaqueButton(
       ctx,
       'secondary',
@@ -523,8 +571,8 @@ export class GameAppRenderer {
       row2Y,
       subW,
       miniH,
-      '太荒灵数阵',
-      bestTh > 0 ? `最高 ${bestTh} 关 · 召唤塔防` : '灵数合成 · 立体仙将塔防'
+      '太荒九曲阵',
+      `第 ${thStage}/1500 关 · 盘山塔防`
     );
     this.registerButton('mode_taihuang_start', rightSubX, row2Y, subW, miniH, () => {
       this.sound.playUltimateChord();
@@ -548,7 +596,7 @@ export class GameAppRenderer {
       {
         id: 'nav_talents',
         title: '永久道基',
-        sub: '三大秘卷',
+        sub: '四大秘卷',
         dot: canUpgradeAny,
         action: () => {
           this.sound.playClick();
@@ -1422,18 +1470,19 @@ export class GameAppRenderer {
       `修为：${this.save.data.cultivation}  |  当前${realm.badge}境上限 Lv.${realm.talentCap}`
     );
 
-    // 3 大秘卷切换标签
+    // 4 大天书秘卷切换标签（16 项长线道基）
     const tabs: Array<{ id: TalentCategory; label: string; unlockIdx: number }> = [
-      { id: 'root', label: '先天灵根(4)', unlockIdx: 0 },
-      { id: 'sword', label: '无上剑心(3)', unlockIdx: 1 },
-      { id: 'immortal', label: '仙界法则(3)', unlockIdx: 2 }
+      { id: 'root', label: '凡尘卷(4)', unlockIdx: 0 },
+      { id: 'sword', label: '杀伐卷(4)', unlockIdx: 1 },
+      { id: 'sect', label: '兵阵卷(4)', unlockIdx: 2 },
+      { id: 'immortal', label: '道祖卷(4)', unlockIdx: 2 }
     ];
     const tabY = 106;
-    const tabGap = 8;
-    const tabW = (w - 32 - tabGap * 2) / 3;
+    const tabGap = 6;
+    const tabW = (w - 28 - tabGap * 3) / 4;
 
     tabs.forEach((t, i) => {
-      const tx = 16 + i * (tabW + tabGap);
+      const tx = 14 + i * (tabW + tabGap);
       const active = this.talentTab === t.id;
       const locked = this.save.data.realmIndex < t.unlockIdx;
       drawRoundedRect(ctx, tx, tabY, tabW, 34, 8);
@@ -1583,15 +1632,16 @@ export class GameAppRenderer {
     ctx.lineWidth = 1.8;
     ctx.stroke();
 
+    const curAv = getRealmAvatarPower(this.save.data.realmIndex);
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
-    ctx.font = `bold 13px ${SERIF_FONT}`;
+    ctx.font = `bold 12px ${SERIF_FONT}`;
     ctx.fillStyle = PALETTE.cinnabar;
     ctx.fillText(
-      `当前境界威压：全局攻击 +${Math.round(curRealm.atkBonusRatio * 100)}% · 丹炉生命 +${curRealm.hpBonusFlat} · 道基上限 Lv.${curRealm.talentCap}`,
-      28,
-      stageCardY + 22,
-      w - 56
+      `威压：攻+${Math.round(curRealm.atkBonusRatio * 100)}% · 炉+${curRealm.hpBonusFlat} · 本尊仙术【${curAv.activeName}】`,
+      24,
+      stageCardY + 21,
+      w - 48
     );
 
     if (bt.hasNext && bt.nextStage) {
@@ -2817,7 +2867,7 @@ export class GameAppRenderer {
   private renderSettlementModal(ctx: CanvasRenderingContext2D, w: number, h: number): void {
     this.drawModalBackdrop(ctx, w, h);
     const mw = w - 34;
-    const mh = 396;
+    const mh = 436;
     const mx = 17;
     const my = (h - mh) / 2;
     this.drawScrollPanel(
@@ -2831,34 +2881,73 @@ export class GameAppRenderer {
 
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.font = `46px ${BRUSH_FONT}`;
+    ctx.font = `42px ${BRUSH_FONT}`;
     ctx.fillStyle = PALETTE.cinnabar;
     ctx.fillText(
       this.session.mode === 'endless_tower'
         ? `无尽天梯第 ${this.session.wave} 层`
         : `镇守第 ${this.session.wave} 关`,
       w / 2,
-      my + 102
+      my + 96
     );
 
     ctx.font = `bold 15px ${SERIF_FONT}`;
     ctx.fillStyle = PALETTE.inkChar;
-    ctx.fillText(`结算获赠修为：+${this.session.earnedCultivation}`, w / 2, my + 146);
+    ctx.fillText(`结算获赠修为：+${this.session.earnedCultivation}`, w / 2, my + 136);
 
-    ctx.font = `13px ${SERIF_FONT}`;
+    ctx.font = `12.5px ${SERIF_FONT}`;
     ctx.fillStyle = PALETTE.inkMuted;
-    ctx.fillText(this.session.endSummaryText, w / 2, my + 174);
+    ctx.fillText(this.session.endSummaryText, w / 2, my + 162);
 
-    if (this.session.almostIdiomHint) {
-      drawRoundedRect(ctx, mx + 20, my + 194, mw - 40, 32, 8);
-      ctx.fillStyle = 'rgba(201, 138, 43, 0.16)';
-      ctx.fill();
-      ctx.font = `bold 12px ${SERIF_FONT}`;
-      ctx.fillStyle = PALETTE.cinnabarDark;
-      ctx.fillText(this.session.almostIdiomHint, w / 2, my + 210, mw - 52);
-    }
+    // 预留流量主核心激励位 DOUBLE_CULTIVATION（一期每日免费赐福3次，二期开流量主无缝转激励视频双倍修为）
+    const useAd = this.adManager.isEnabled();
+    const freeLeft = this.save.getRemainingSettleWelfare();
+    const canWf = !this.session.welfareBonusClaimed && (useAd || freeLeft > 0);
+    const wfY = my + 186;
+    drawRoundedRect(ctx, mx + 24, wfY, mw - 48, 40, 10);
+    ctx.fillStyle = canWf ? '#FEF9E7' : PALETTE.boardSlotLocked;
+    ctx.fill();
+    ctx.strokeStyle = canWf ? PALETTE.gold : PALETTE.boardLine;
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    ctx.font = `bold 12px ${SERIF_FONT}`;
+    ctx.fillStyle = canWf ? '#9A6B16' : PALETTE.inkMuted;
+    ctx.fillText(
+      this.session.welfareBonusClaimed
+        ? '✓ 本局赐福修为已加领'
+        : useAd
+          ? `🎬 观仙影赐福 · 额外再领 +${this.session.earnedCultivation} 双倍修为`
+          : freeLeft > 0
+            ? `🎁 宗门赐福 · 免费加领 +50% 修为 (今日余 ${freeLeft}/3 次)`
+            : '今日免费赐福已满（明日重置）',
+      w / 2,
+      wfY + 20,
+      mw - 58
+    );
+    this.registerButton('end_welfare_double', mx + 24, wfY, mw - 48, 40, async () => {
+      if (!canWf) return;
+      if (useAd) {
+        await this.adManager.reward('DOUBLE_CULTIVATION', () => {
+          const extra = this.save.consumeSettleWelfareBonus(this.session.earnedCultivation, true);
+          if (extra > 0) {
+            this.session.earnedCultivation += extra;
+            this.session.welfareBonusClaimed = true;
+            this.sound.playUltimateChord();
+            this.showToast(`仙影赐福！额外入账 +${extra} 修为！`);
+          }
+        });
+      } else {
+        const extra = this.save.consumeSettleWelfareBonus(this.session.earnedCultivation, false);
+        if (extra > 0) {
+          this.session.earnedCultivation += extra;
+          this.session.welfareBonusClaimed = true;
+          this.sound.playUltimateChord();
+          this.showToast(`宗门赐福！额外获赠 +${extra} 修为！`);
+        }
+      }
+    });
 
-    let btnY = my + 242;
+    let btnY = wfY + 50;
     if (this.session.victory && !this.session.endlessMode) {
       this.drawPlaqueButton(
         ctx,
@@ -3130,9 +3219,10 @@ export class GameAppRenderer {
       }
     }
 
-    // 模式二（1v1 宗门斗法）棋盘拖拽与灵笔改字交互
+    // 模式二（万仙个人论道）棋盘拖拽与灵笔改字交互
     if (
       this.screen === 'pvp_battle' &&
+      !this.inBattleGuideOpen &&
       !this.pvpSession.ended &&
       !this.pvpSession.pendingRevivePrompt &&
       !this.pvpSession.brushChoices
@@ -3155,31 +3245,28 @@ export class GameAppRenderer {
       }
     }
 
-    // 模式三（太荒灵数阵）4×4 立体仙将拖拽合成与灵笔翻倍交互
+    // 模式三（太荒九曲阵）18 座灵脉阵台 3D 修士拖拽合成与灵笔改命交互
     if (
       this.screen === 'taihuang_battle' &&
+      !this.inBattleGuideOpen &&
       !this.taihuangSession.ended &&
-      !this.taihuangSession.pendingRevivePrompt
+      !this.taihuangSession.pendingRevivePrompt &&
+      !this.taihuangSession.brushChoices
     ) {
-      const g = this.extraRenderer.thGridRect;
-      if (px >= g.x && px <= g.x + g.w && py >= g.y && py <= g.y + g.h) {
-        const col = Math.floor(((px - g.x) / g.w) * 4);
-        const row = Math.floor(((py - g.y) / g.h) * 4);
-        const cell = this.taihuangSession.cells[row * 4 + col];
-        if (cell && cell.numValue > 0) {
-          this.taihuangSession.inspectedCell = cell;
-          if (this.taihuangSession.selectingBrush) {
-            if (this.taihuangSession.applyBrushDouble(cell)) {
-              this.showToast(`灵笔点化：仙将翻倍升至【${cell.numValue}阶】！`);
-            }
-            return;
+      const pad = this.extraRenderer.hitTestTaihuangPad(px, py);
+      if (pad && pad.unlocked && pad.tile) {
+        this.taihuangSession.inspectedPad = pad;
+        if (this.taihuangSession.selectingBrushTarget) {
+          if (!this.taihuangSession.openBrushOnPad(pad)) {
+            this.showToast('万能麒麟无需改写，请点选其他基础修士');
           }
-          this.extraRenderer.thDraggingCell = cell;
-          this.extraRenderer.thDragStart = { x: px, y: py };
-          this.extraRenderer.thDragX = px;
-          this.extraRenderer.thDragY = py;
           return;
         }
+        this.extraRenderer.thDraggingPad = pad;
+        this.extraRenderer.thDragStart = { x: px, y: py };
+        this.extraRenderer.thDragX = px;
+        this.extraRenderer.thDragY = py;
+        return;
       }
     }
 
@@ -3198,7 +3285,7 @@ export class GameAppRenderer {
       this.extraRenderer.pvpDragY = py;
       return;
     }
-    if (this.extraRenderer.thDraggingCell) {
+    if (this.extraRenderer.thDraggingPad) {
       this.extraRenderer.thDragX = px;
       this.extraRenderer.thDragY = py;
       return;
@@ -3230,28 +3317,23 @@ export class GameAppRenderer {
       return;
     }
 
-    if (this.extraRenderer.thDraggingCell) {
-      const from = this.extraRenderer.thDraggingCell;
-      this.extraRenderer.thDraggingCell = null;
+    if (this.extraRenderer.thDraggingPad) {
+      const from = this.extraRenderer.thDraggingPad;
+      this.extraRenderer.thDraggingPad = null;
       if (
         Math.hypot(px - this.extraRenderer.thDragStart.x, py - this.extraRenderer.thDragStart.y) < 8
       ) {
-        this.taihuangSession.inspectedCell = from;
+        this.taihuangSession.inspectedPad = from;
         this.sound.playClick();
         return;
       }
       if (this.isInsideRect(px, py, this.extraRenderer.thMeltRect)) {
-        this.taihuangSession.meltCell(from);
+        this.taihuangSession.meltPadTile(from);
         return;
       }
-      const g = this.extraRenderer.thGridRect;
-      if (px >= g.x && px <= g.x + g.w && py >= g.y && py <= g.y + g.h) {
-        const col = Math.floor(((px - g.x) / g.w) * 4);
-        const row = Math.floor(((py - g.y) / g.h) * 4);
-        const to = this.taihuangSession.cells[row * 4 + col];
-        if (to && to !== from) {
-          this.taihuangSession.moveOrMerge(from, to);
-        }
+      const to = this.extraRenderer.hitTestTaihuangPad(px, py);
+      if (to && to.unlocked && to !== from) {
+        this.taihuangSession.moveOrMergePad(from, to);
       }
       return;
     }

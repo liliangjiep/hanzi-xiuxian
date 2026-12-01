@@ -1,42 +1,84 @@
 import { SoundEngine } from '../audio/SoundEngine';
 import { BALANCE_CONSTANTS } from '../config/featureFlags';
-import { ALL_CHARS_MAP, BASIC_CHARS } from '../data/chars';
-import { getRealmStage } from '../data/talents';
+import { ALL_CHARS_MAP, BASIC_CHARS, FUSION_RECIPES, getCharPanelAtk } from '../data/chars';
+import { ELEMENT_META, getElementCounterResult } from '../data/elements';
+import { getLitIdioms } from '../data/idioms';
+import {
+  getPvpArenaConfig,
+  getRivalSectProfile,
+  PvpArenaConfig,
+  PvpArenaId,
+  RivalSectProfile
+} from '../data/pvpArenas';
+import { AvatarPowerConfig, getRealmAvatarPower, getRealmStage } from '../data/talents';
+import { applyArmorDamage } from '../data/waves';
+import { AssetKey, getCharFigurineKey } from '../render/AssetLoader';
 import { VisualEvent } from './BattleSession';
 import { FurnaceSystem } from './FurnaceSystem';
 import { createTileUid, GridBoard } from './GridBoard';
 import { buildSmartBrushChoices, HanziMergeRule } from './MergeSystem';
 import { SeededRng } from './rng';
 import { SaveSystem } from './SaveSystem';
-import { BoardCell, BossSpriteKey, FactionId, TileInstance } from './types';
+import { BoardCell, BossSpriteKey, ElementType, FactionId, IdiomConfig, TileInstance } from './types';
 
-export type FieldFighterArchetype = 'guard' | 'sword' | 'mage' | 'qilin' | 'boss_beast';
+export interface SectOuterTower {
+  id: string;
+  faction: FactionId;
+  lane: 0 | 2; // 左翼外塔 (0) 与 右翼外塔 (2)
+  x: number;
+  y: number;
+  hp: number;
+  maxHp: number;
+  shield: number;
+  atk: number;
+  atkCd: number;
+  armor: number;
+  destroyed: boolean;
+  hitFlash: number;
+}
 
 export interface DuelFighter {
   id: string;
   faction: FactionId;
-  archetype: FieldFighterArchetype;
+  spriteKey: AssetKey;
   bossSprite?: BossSpriteKey;
-  title: string;
+  isPatriarch?: boolean; // 是否为禁地太上老祖 / 本尊三清道影
+  isBossBeast?: boolean;
+  charKey: string;
+  hanzi: string;
+  element: ElementType;
   isMelee: boolean;
-  lane: number; // 0, 1, 2 三条战线
+  lane: number; // 0, 1, 2 三路演武战线
   x: number;
-  y: number; // 0.08 (敌方丹炉前) .. 0.92 (我方丹炉前)
+  y: number; // 0.10 (敌宗主殿前) .. 0.90 (我宗主殿前)
   hp: number;
   maxHp: number;
+  shield: number;
   atk: number;
   atkInterval: number;
   atkCd: number;
-  range: number; // 近战约 0.11，远程约 0.46
-  speed: number;
+  range: number; // 近战约 0.085，远程约 0.34
+  speed: number; // 慢节奏稳步推进 (0.038 ~ 0.056)
   armor: number;
+  critRate: number;
+  critMult: number;
+  armorPen: number;
+  dodgeRate: number;
+  trueStrike: boolean;
+  immortalWard: boolean; // 真仙境以上 Lv.4+ 修士自带一次仙衣免死金光
   tintColor: string;
   tier: number;
+  castAnimTimer: number;
   stunTimer: number;
+  freezeTimer: number;
+  slowTimer: number;
+  burnTimer: number;
+  burnDps: number;
   hitFlash: number;
 }
 
 export interface DuelShot {
+  style: 'sword' | 'fire' | 'thunder' | 'ice' | 'wind' | 'cleave';
   x: number;
   y: number;
   tx: number;
@@ -45,51 +87,64 @@ export interface DuelShot {
   color: string;
 }
 
-const RIVAL_NAMES = [
-  '青云门·凌虚剑客',
-  '百草谷·丹尘子',
-  '天雷阁·紫电真人',
-  '北冥宫·寒月仙子',
-  '离火殿·赤阳尊者',
-  '蜀山派·御风长老',
-  '昆仑墟·玉虚首座',
-  '瑶池宗·玄女真君'
-];
-
 let duelSeq = 1;
 
 /**
- * 模式二：【1v1 宗门斗法 · 人机近远程对推引擎】
- * 对标并超越《赵云与阿斗》对战爽感：
- * - 我方下方 5×5 棋盘抽字合成（盾/剑/炼/御 召唤近战立体战偶顶前排卡位；火/雷/冰/诛/焚/劫 召唤远程剑仙/法修越阵轰炸）；
- * - 上方敌方宗门 AI 拥有 2×5 灵阵真实抽卡合成派兵；
- * - 每 10 阶首座召唤镇派小 Boss 妖兽，第 50 阶焚天魔宗宗主，第 100 阶九幽太古帝君！
- * - 统一产出【修为】，支持分享道友助阵复活与 V2 激励视频预留。
+ * 模式二 V3.1 王牌升级：【万仙论道 · 个人境界天梯对战（1 ~ 1500 阶）】
+ * 1. 微缩 3D 玉雕小人 + 慢移速厚血量拉锯战（还原《赵云与阿斗》百人斗法爽感）；
+ * 2. 100% 复用八字 + 六大融合 + 四字神通 + 五灵克制(+50%伤) + 暴击/闪避/穿甲；
+ * 3. 完整宗门防线：左右【诛邪飞剑外塔】+ 中路【护山八卦大阵】+ 中场【仙晶灵脉争夺】+ 30%残血【禁地太上老祖出关】；
+ * 4. 18 重修为境界觉醒不同【本尊被动法则 + 主动本命仙术】；
+ * 5. 按修为自由切换【六大修仙古战场】（独立天地法则 + 场景机关特技 + 修为倍率）！
  */
 export class PvpDuelSession {
   public stage = 1;
-  public rivalName = '青云门·凌虚剑客';
-  public rivalRealmBadge = '炼气';
+  public rivalProfile!: RivalSectProfile;
+  public arenaConfig!: PvpArenaConfig;
+  public avatarPower!: AvatarPowerConfig;
   public isBossStage = false;
   public bossRankTag = '';
 
   public rng = new SeededRng(Date.now());
   public playerBoard = new GridBoard();
   public mergeRule = new HanziMergeRule();
-  public playerFurnace = new FurnaceSystem();
-  public enemyFurnace = new FurnaceSystem();
+  public playerFurnace = new FurnaceSystem(); // 我方镇宗紫金主殿
+  public enemyFurnace = new FurnaceSystem();  // 敌方镇宗紫金主殿
 
-  // 敌方 10 格精简宗门阵盘
+  public outerTowers: SectOuterTower[] = [];
+  public crystalOwner: 'neutral' | FactionId = 'neutral'; // 中场太初仙晶矿归属
+  public activeElementCycle: ElementType = 'metal'; // 鸿蒙紫霄宫轮转当令五灵
+  private envHazardTimer = 20;
+  private baguaPulseTimer = 7.5;
+  private swordPillTimer = 9.0; // 金丹境本尊剑丸计时
+
+  // 本尊主动仙术 & 古战场机关技冷却
+  public avatarSkillCd = 4;
+  public avatarSkillMaxCd = 22;
+  public terrainSkillCd = 6;
+  public terrainSkillMaxCd = 24;
+  public hasteBuffTimer = 0; // 虚空踏界 / 老祖鼓舞加速计时
+  public enemyBoardFreezeTimer = 0; // 道祖紫霄鸿蒙印封盘计时
+
+  // 双方禁地太上老祖是否已出关
+  public playerPatriarchSummoned = false;
+  public enemyPatriarchSummoned = false;
+
+  // 敌方 10 格宗门阵盘
   public enemyTiles: Array<TileInstance | null> = Array(10).fill(null);
   private aiSpirit = 100;
   private aiActionTimer = 1.6;
-  private bossSummonTimer = 12;
+  private bossSummonTimer = 14;
   private bossSummoned = false;
 
-  public spiritStones = 130;
+  public activeIdioms: IdiomConfig[] = [];
+  public idiomCooldown = 14;
+
+  public spiritStones = 140;
   public drawCount = 0;
   public meltProgress = 0;
   public brushCount = 1;
+  public supplyUsedInRun = false;
   public speedScale: 1 | 2 = 1;
   public paused = false;
 
@@ -106,6 +161,7 @@ export class PvpDuelSession {
   public ended = false;
   public victory = false;
   public earnedCultivation = 0;
+  public welfareBonusClaimed = false;
   public summaryText = '';
 
   constructor(
@@ -113,60 +169,162 @@ export class PvpDuelSession {
     private readonly sound: SoundEngine
   ) {}
 
+  /** 切换对战修仙古战场（满足境界要求即可实时切换并重开当前阶对局） */
+  switchArena(arenaId: PvpArenaId): boolean {
+    if (!this.save.selectPvpArena(arenaId)) return false;
+    this.startMatch(this.stage);
+    return true;
+  }
+
   startMatch(stageOverride?: number): void {
-    this.stage = stageOverride ?? Math.max(1, this.save.data.pvpStage);
+    this.stage = Math.max(1, Math.min(1500, stageOverride ?? this.save.data.pvpStage));
     this.rng = new SeededRng((Date.now() ^ (this.stage * 2654435761)) >>> 0);
 
-    const rivalRealmIdx = Math.min(17, Math.floor((this.stage - 1) / 8));
-    this.rivalRealmBadge = getRealmStage(rivalRealmIdx).badge;
-    this.isBossStage = this.stage % 10 === 0;
-    if (this.stage % 100 === 0) {
-      this.rivalName = '九幽帝宫·太古妖皇';
-      this.bossRankTag = '百阶帝劫大Boss';
-    } else if (this.stage % 50 === 0) {
-      this.rivalName = '焚天魔宗·赤焰魔尊';
-      this.bossRankTag = '五十阶魔主大Boss';
-    } else if (this.isBossStage) {
-      this.rivalName = `镇阶首座·第${this.stage}阶护法`;
-      this.bossRankTag = '十阶镇关首座';
-    } else {
-      this.rivalName = RIVAL_NAMES[(this.stage - 1) % RIVAL_NAMES.length];
-      this.bossRankTag = '';
+    this.rivalProfile = getRivalSectProfile(this.stage);
+    this.arenaConfig = getPvpArenaConfig(this.save.data.selectedArenaId);
+    if (this.save.data.realmIndex < this.arenaConfig.unlockRealmIndex) {
+      this.arenaConfig = getPvpArenaConfig('qingyun');
     }
 
+    const myRealmIdx = this.save.data.realmIndex;
+    const myRealm = getRealmStage(myRealmIdx);
+    this.avatarPower = getRealmAvatarPower(myRealmIdx);
+
+    this.isBossStage = this.stage % 10 === 0;
+    this.bossRankTag =
+      this.stage % 100 === 0
+        ? '百阶帝劫大Boss'
+        : this.stage % 50 === 0
+          ? '五十阶魔主大Boss'
+          : this.isBossStage
+            ? '十阶护宗首座'
+            : '';
+
     const tal = this.save.data.talents;
-    const myRealm = getRealmStage(this.save.data.realmIndex);
     const preBuffs = this.save.consumePreRunShopBuffs();
 
     this.playerBoard.reset();
-    this.playerFurnace.reset(120 + tal.hulu * 18 + myRealm.hpBonusFlat);
+    // 主殿厚血设计，支撑前中后期完整攻防拉锯与老祖出关戏剧冲突！
+    const myMainHp = Math.round((260 + tal.hulu * 24 + myRealm.hpBonusFlat * 1.4) * 1.15);
+    this.playerFurnace.reset(myMainHp);
     if (preBuffs.hasFurnacePill) {
-      this.playerFurnace.addShield(Math.round(this.playerFurnace.maxHp * 0.6));
+      this.playerFurnace.addShield(Math.round(myMainHp * 0.55));
     }
 
-    const enemyHp = Math.round(
-      (130 + this.stage * 32 + Math.pow(this.stage, 1.55) * 8) *
-        (this.stage % 100 === 0 ? 2.4 : this.stage % 50 === 0 ? 1.9 : this.isBossStage ? 1.45 : 1)
-    );
-    this.enemyFurnace.reset(enemyHp);
-    this.enemyFurnace.goldenBodyAvailable = false; // 敌方无免费金身
+    // 敌方主殿血量随 1~1500 阶由简入难平滑抬升
+    const stageCurve =
+      this.stage <= 25
+        ? 180 + this.stage * 22
+        : 730 + (this.stage - 25) * 42 + Math.pow(this.stage, 1.48) * 6;
+    const bossHpMult =
+      this.stage % 100 === 0 ? 2.1 : this.stage % 50 === 0 ? 1.7 : this.isBossStage ? 1.35 : 1.0;
+    this.enemyFurnace.reset(Math.round(stageCurve * bossHpMult));
+    this.enemyFurnace.goldenBodyAvailable = false;
 
-    this.spiritStones = 130 + tal.juling * 12;
+    // 初始化双方左/右【诛邪飞剑外塔】
+    const playerTowerHp = Math.round((130 + myRealm.hpBonusFlat * 0.55) * (1 + tal.jianta * 0.08));
+    const playerTowerAtk = Math.round((18 + myRealmIdx * 8) * (1 + tal.jianta * 0.08));
+    const enemyTowerHp = Math.round(stageCurve * 0.42);
+    const enemyTowerAtk = Math.round(14 + this.stage * 2.4);
+
+    this.outerTowers = [
+      {
+        id: 'pt_L',
+        faction: 'player',
+        lane: 0,
+        x: 0.19,
+        y: 0.77,
+        hp: playerTowerHp,
+        maxHp: playerTowerHp,
+        shield: Math.round(playerTowerHp * 0.2),
+        atk: playerTowerAtk,
+        atkCd: 0.8,
+        armor: 25,
+        destroyed: false,
+        hitFlash: 0
+      },
+      {
+        id: 'pt_R',
+        faction: 'player',
+        lane: 2,
+        x: 0.81,
+        y: 0.77,
+        hp: playerTowerHp,
+        maxHp: playerTowerHp,
+        shield: Math.round(playerTowerHp * 0.2),
+        atk: playerTowerAtk,
+        atkCd: 1.1,
+        armor: 25,
+        destroyed: false,
+        hitFlash: 0
+      },
+      {
+        id: 'et_L',
+        faction: 'enemy',
+        lane: 0,
+        x: 0.19,
+        y: 0.23,
+        hp: enemyTowerHp,
+        maxHp: enemyTowerHp,
+        shield: this.stage > 30 ? Math.round(enemyTowerHp * 0.18) : 0,
+        atk: enemyTowerAtk,
+        atkCd: 1.0,
+        armor: 20,
+        destroyed: false,
+        hitFlash: 0
+      },
+      {
+        id: 'et_R',
+        faction: 'enemy',
+        lane: 2,
+        x: 0.81,
+        y: 0.23,
+        hp: enemyTowerHp,
+        maxHp: enemyTowerHp,
+        shield: this.stage > 30 ? Math.round(enemyTowerHp * 0.18) : 0,
+        atk: enemyTowerAtk,
+        atkCd: 1.3,
+        armor: 20,
+        destroyed: false,
+        hitFlash: 0
+      }
+    ];
+
+    this.spiritStones = 145 + tal.juling * 12 + tal.ziqi * 15 + (this.avatarPower.tier >= 1 ? 15 : 0);
     this.drawCount = 0;
     this.meltProgress = 0;
     this.brushCount = 1 + Math.floor(tal.danhuo / 10) + preBuffs.extraBrushes;
+    this.supplyUsedInRun = false;
     this.speedScale = 1;
     this.paused = false;
 
+    const cdReduce = Math.min(0.35, tal.jindi * 0.008);
+    this.avatarSkillMaxCd = Math.round(this.avatarPower.cooldownSec * (1 - cdReduce));
+    this.avatarSkillCd = 4.0;
+    this.terrainSkillMaxCd = this.arenaConfig.terrainSkillCd;
+    this.terrainSkillCd = 6.0;
+    this.hasteBuffTimer = 0;
+    this.enemyBoardFreezeTimer = 0;
+    this.playerPatriarchSummoned = false;
+    this.enemyPatriarchSummoned = false;
+    this.crystalOwner = 'neutral';
+    this.activeElementCycle = 'metal';
+    this.envHazardTimer = 18;
+    this.baguaPulseTimer = 7.0;
+    this.swordPillTimer = 8.5;
+
     this.enemyTiles = Array(10).fill(null);
-    this.aiSpirit = 90 + this.stage * 8;
-    this.aiActionTimer = 1.2;
-    this.bossSummonTimer = this.isBossStage ? 7.0 : 22.0;
+    this.aiSpirit = 80 + Math.min(180, this.stage * 5);
+    this.aiActionTimer = this.stage <= 15 ? 2.4 : 1.5;
+    this.bossSummonTimer = this.isBossStage ? 9.0 : 28.0;
     this.bossSummoned = false;
 
     this.fighters = [];
     this.shots = [];
     this.visualEvents = [];
+    this.activeIdioms = [];
+    this.idiomCooldown = BALANCE_CONSTANTS.IDIOM_GLOBAL_CD;
+
     this.brushTargetCell = null;
     this.brushChoices = null;
     this.selectingBrushTarget = false;
@@ -174,16 +332,30 @@ export class PvpDuelSession {
     this.reviveUsed = false;
     this.ended = false;
     this.victory = false;
+    this.earnedCultivation = 0;
+    this.welfareBonusClaimed = false;
 
-    // 双方开局各放置 2 枚基础护阵棋子，立刻展开短兵相接！
+    // 开局赐予我方基础前排盾卫与剑修；大罗/道祖境额外赐高阶【道】麒麟镇盘！
     this.playerBoard.spawnTileAtEmpty('dun', 1, 2);
     this.playerBoard.spawnTileAtEmpty('jian', 1, 7);
-    if (preBuffs.hasDaoSeed) {
+    if (preBuffs.hasDaoSeed || this.avatarPower.tier >= 6) {
       this.playerBoard.spawnTileAtEmpty('wildcard_dao', 3, 0);
     }
+    this.refreshIdioms();
 
     this.spawnAiTile();
-    this.spawnAiTile();
+    if (this.stage > 10) this.spawnAiTile();
+  }
+
+  private refreshIdioms(): void {
+    const prevIds = new Set(this.activeIdioms.map((i) => i.id));
+    this.activeIdioms = getLitIdioms(this.playerBoard.cells);
+    for (const idm of this.activeIdioms) {
+      this.save.unlockEntry('idiom', idm.id);
+      if (!prevIds.has(idm.id)) {
+        this.save.addBountyProgress('idiom_trigger', 1);
+      }
+    }
   }
 
   getCurrentDrawCost(): number {
@@ -199,7 +371,7 @@ export class PvpDuelSession {
 
     this.spiritStones -= cost;
     this.drawCount += 1;
-    const zaohua = this.save.data.talents.zaohua * 0.015;
+    const zaohua = this.save.data.talents.zaohua * 0.014;
     const tier = this.rng.next() < zaohua ? 2 : 1;
     const picked = this.rng.pick(BASIC_CHARS);
     const cell = this.playerBoard.spawnTileAtEmpty(
@@ -208,7 +380,8 @@ export class PvpDuelSession {
       this.rng.nextInt(0, empties.length - 1)
     );
     if (cell) {
-      cell.tile!.attackCooldown = 0.6;
+      cell.tile!.attackCooldown = 0.5;
+      this.refreshIdioms();
       this.sound.playJadePlace();
     }
     return true;
@@ -230,17 +403,38 @@ export class PvpDuelSession {
       this.sound.playJadePlace();
       return true;
     }
+
     to.tile = {
       uid: createTileUid(),
       charKey: prev.resultCharKey,
       tier: prev.resultTier,
-      attackCooldown: 0.4,
+      attackCooldown: 0.3,
       produceTimer: 0,
       mergeAnimTimer: 0.35,
       blessSpeedBonus: 0
     };
     from.tile = null;
+    this.save.unlockEntry('char', prev.resultCharKey);
+    this.refreshIdioms();
     this.sound.playMerge(Boolean(prev.isFusion));
+
+    if (prev.isFusion) {
+      this.save.addBountyProgress('fusion_craft', 1);
+      // 合体~道祖境本尊被动【法相双生】：跨字融合立即双倍派兵奇袭！
+      const lane = Math.min(2, Math.floor((to.col / 5) * 3));
+      const mult = 1 + getRealmStage(this.save.data.realmIndex).atkBonusRatio + this.save.data.talents.jianxin * 0.05;
+      this.spawnFighterFromTile('player', to.tile, lane, mult);
+      if (this.avatarPower.tier >= 4 && this.rng.next() < 0.45) {
+        this.spawnFighterFromTile('player', to.tile, (lane + 1) % 3, mult);
+        this.visualEvents.push({
+          kind: 'float_text',
+          x: 0.5,
+          y: 0.66,
+          text: '法相双生 · 双路精锐出征！',
+          color: '#D97706'
+        });
+      }
+    }
     return true;
   }
 
@@ -248,24 +442,29 @@ export class PvpDuelSession {
     if (!cell.tile) return false;
     const refund = Math.max(
       14,
-      Math.round(this.getCurrentDrawCost() * Math.pow(1.6, cell.tile.tier - 1) * 0.8)
+      Math.round(this.getCurrentDrawCost() * Math.pow(1.55, cell.tile.tier - 1) * 0.82)
     );
     cell.tile = null;
     this.spiritStones += refund;
     this.meltProgress += 1;
+    this.refreshIdioms();
     this.sound.playMelt();
     if (this.meltProgress >= BALANCE_CONSTANTS.MELT_DAO_THRESHOLD) {
       this.meltProgress -= BALANCE_CONSTANTS.MELT_DAO_THRESHOLD;
       if (!this.playerBoard.spawnTileAtEmpty('wildcard_dao', 3, 0)) {
-        this.spiritStones += 65;
+        this.spiritStones += 85;
       }
+      this.refreshIdioms();
     }
     return true;
   }
 
   triggerAutoMerge(): number {
     const pairs = this.playerBoard.autoMergeTier1();
-    if (pairs > 0) this.sound.playMerge(false);
+    if (pairs > 0) {
+      this.refreshIdioms();
+      this.sound.playMerge(false);
+    }
     return pairs;
   }
 
@@ -285,28 +484,211 @@ export class PvpDuelSession {
     this.brushCount -= 1;
     this.brushTargetCell = null;
     this.brushChoices = null;
+    this.refreshIdioms();
     this.sound.playMerge(false);
     return true;
   }
 
-  /** 施放【紫霄神雷符】：轰炸全场敌方战偶并直伤敌方丹炉！ */
-  castThunderTalisman(): boolean {
-    if (this.ended || !this.save.consumeThunderTalisman()) return false;
+  /** 施放【掌门本尊境界专属主动仙术】（炼气→道祖 6 大阶位完全不同体验！） */
+  castAvatarSkill(): boolean {
+    if (this.ended || this.avatarSkillCd > 0) return false;
+    this.avatarSkillCd = this.avatarSkillMaxCd;
     this.sound.playUltimateChord();
-    const dmg = 140 + this.stage * 45 + this.save.data.realmIndex * 80;
-    for (const f of this.fighters) {
-      if (f.faction === 'enemy') {
-        f.hp -= dmg;
-        f.stunTimer = 3.0;
-        f.hitFlash = 0.15;
+
+    const tier = this.avatarPower.tier;
+    const realm = getRealmStage(this.save.data.realmIndex);
+    const powerScale = (1 + realm.atkBonusRatio) * (1 + this.save.data.talents.jindi * 0.09);
+
+    if (tier === 1) {
+      // 【御气护体】：全体友军套 30% 最大血护盾 + 修复我方外塔
+      for (const f of this.fighters) {
+        if (f.faction === 'player') f.shield += Math.round(f.maxHp * 0.32);
       }
+      for (const tw of this.outerTowers) {
+        if (tw.faction === 'player' && !tw.destroyed) {
+          tw.hp = Math.min(tw.maxHp, tw.hp + Math.round(tw.maxHp * 0.18));
+          tw.shield += Math.round(tw.maxHp * 0.2);
+        }
+      }
+    } else if (tier === 2) {
+      // 【元婴奇袭】：空投 2 尊高暴元婴剑卫直切敌方后排脆皮！
+      for (const lane of [0, 2]) {
+        this.spawnSpecialAvatarUnit('player', lane, 0.28, '元婴剑卫', 'unit_melee_blade', 'metal', 190 * powerScale, 42 * powerScale, true);
+      }
+      for (const f of this.fighters) {
+        if (f.faction === 'enemy' && f.y < 0.38) f.stunTimer = Math.max(f.stunTimer, 1.5);
+      }
+    } else if (tier === 3) {
+      // 【虚空踏界】：全军虚空加速 6 秒，移速攻速暴增并净化减速冰封！
+      this.hasteBuffTimer = 6.0;
+      for (const f of this.fighters) {
+        if (f.faction === 'player') {
+          f.freezeTimer = 0;
+          f.slowTimer = 0;
+          f.shield += Math.round(f.maxHp * 0.2);
+        }
+      }
+    } else if (tier === 4) {
+      // 【九霄渡劫雷】：天雷轰击敌群麻痹 2.2s 并碎裂敌方外塔护甲！
+      const dmg = Math.round(135 * powerScale);
+      for (const f of this.fighters) {
+        if (f.faction === 'enemy') {
+          f.hp -= dmg;
+          f.stunTimer = Math.max(f.stunTimer, 2.2);
+          f.hitFlash = 0.15;
+        }
+      }
+      for (const tw of this.outerTowers) {
+        if (tw.faction === 'enemy' && !tw.destroyed) {
+          tw.shield = 0;
+          tw.armor = 0;
+          tw.hp -= Math.round(dmg * 0.7);
+        }
+      }
+    } else if (tier === 5) {
+      // 【一气化三清】：本尊化出 3 尊仙尊道影沿左中右三路同步出征！
+      for (const lane of [0, 1, 2]) {
+        this.spawnSpecialAvatarUnit('player', lane, 0.78, '三清道影', 'unit_patriarch', 'thunder', 340 * powerScale, 55 * powerScale, false);
+      }
+    } else {
+      // 【紫霄鸿蒙印】（道祖级终极仙术）：全屏五色神雷 + 封印敌方棋盘派兵与外塔 4 秒！
+      this.enemyBoardFreezeTimer = 4.2;
+      const dmg = Math.round(210 * powerScale);
+      for (const f of this.fighters) {
+        if (f.faction === 'enemy') {
+          f.hp -= dmg;
+          f.stunTimer = Math.max(f.stunTimer, 2.5);
+          f.hitFlash = 0.18;
+        }
+      }
+      this.enemyFurnace.takeDamage(Math.round(dmg * 0.4));
     }
-    this.enemyFurnace.takeDamage(Math.round(dmg * 0.45));
+
     this.visualEvents.push({
       kind: 'idiom_cast',
       x: 0.5,
-      y: 0.35,
-      idiomName: '紫霄神雷破阵',
+      y: 0.45,
+      idiomName: `本尊仙术·${this.avatarPower.activeName}`,
+      color: '#D97706'
+    });
+    return true;
+  }
+
+  /** 施放【当前修仙古战场专属天地机关特技】 */
+  castTerrainSkill(): boolean {
+    if (this.ended || this.terrainSkillCd > 0) return false;
+    this.terrainSkillCd = this.terrainSkillMaxCd;
+    this.sound.playMerge(true);
+
+    const id = this.arenaConfig.id;
+    const realmMult = 1 + getRealmStage(this.save.data.realmIndex).atkBonusRatio;
+
+    if (id === 'qingyun') {
+      this.spiritStones += 40;
+      this.playerFurnace.addShield(Math.round(this.playerFurnace.maxHp * 0.15));
+    } else if (id === 'shushan') {
+      // 拔剑惊鸿：我方全体存活修士立刻向最近敌军齐射一道穿透剑气！
+      const enemies = this.fighters.filter((e) => e.faction === 'enemy' && e.hp > 0);
+      for (const ally of this.fighters) {
+        if (ally.faction !== 'player') continue;
+        const tgt = enemies[0];
+        if (tgt) {
+          tgt.hp -= Math.round(ally.atk * 1.15);
+          tgt.hitFlash = 0.1;
+          this.shots.push({
+            style: 'sword',
+            x: ally.x,
+            y: ally.y,
+            tx: tgt.x,
+            ty: tgt.y,
+            progress: 0,
+            color: '#9A6B16'
+          });
+        }
+      }
+    } else if (id === 'lihuo') {
+      const dmg = Math.round(95 * realmMult);
+      for (const e of this.fighters) {
+        if (e.faction === 'enemy') {
+          e.hp -= dmg;
+          e.armor = Math.max(0, Math.round(e.armor * 0.6));
+          e.burnTimer = 4.0;
+          e.burnDps = Math.round(28 * realmMult);
+        }
+      }
+    } else if (id === 'beiming') {
+      const enemies = this.fighters
+        .filter((e) => e.faction === 'enemy' && e.hp > 0)
+        .sort((a, b) => b.y - a.y)
+        .slice(0, 5);
+      for (const e of enemies) {
+        e.freezeTimer = 2.8;
+      }
+    } else if (id === 'jiuxiao') {
+      const dmg = Math.round(130 * realmMult);
+      for (const tw of this.outerTowers) {
+        if (tw.faction === 'enemy' && !tw.destroyed) {
+          tw.shield = 0;
+          tw.hp -= dmg;
+          tw.hitFlash = 0.18;
+        }
+      }
+      this.enemyFurnace.shield = 0;
+      this.enemyFurnace.takeDamage(Math.round(dmg * 0.5));
+    } else if (id === 'hongmeng') {
+      for (const ally of this.fighters) {
+        if (ally.faction === 'player') {
+          ally.hp = Math.min(ally.maxHp, ally.hp + Math.round(ally.maxHp * 0.35));
+        }
+      }
+      this.playerBoard.spawnTileAtEmpty(this.rng.pick(BASIC_CHARS).key, 3, 0);
+    }
+
+    this.visualEvents.push({
+      kind: 'float_text',
+      x: 0.5,
+      y: 0.48,
+      text: `战场秘术【${this.arenaConfig.terrainSkillName}】!`,
+      color: this.arenaConfig.accentColor
+    });
+    return true;
+  }
+
+  /** 局内仙鹤赐灵福利（预留 BOSS_SPIRIT_PACK 激励位） */
+  grantSpiritSupplyWelfare(isAdVideo: boolean): void {
+    if (this.supplyUsedInRun) return;
+    this.supplyUsedInRun = true;
+    const bonus = isAdVideo ? 145 : 90;
+    this.spiritStones += bonus;
+    this.playerBoard.spawnTileAtEmpty(isAdVideo ? 'wildcard_dao' : 'jian', 2, 0);
+    this.refreshIdioms();
+    this.sound.playUltimateChord();
+    this.visualEvents.push({
+      kind: 'float_text',
+      x: 0.5,
+      y: 0.62,
+      text: `仙鹤空投 +${bonus}灵石！`,
+      color: '#D97706'
+    });
+  }
+
+  castThunderTalisman(): boolean {
+    if (this.ended || !this.save.consumeThunderTalisman()) return false;
+    this.sound.playUltimateChord();
+    const dmg = 160 + this.stage * 48 + this.save.data.realmIndex * 95;
+    for (const f of this.fighters) {
+      if (f.faction === 'enemy') {
+        f.hp -= dmg;
+        f.stunTimer = 2.8;
+        f.hitFlash = 0.15;
+      }
+    }
+    this.enemyFurnace.takeDamage(Math.round(dmg * 0.38));
+    this.visualEvents.push({
+      kind: 'idiom_cast',
+      x: 0.5,
+      y: 0.38,
+      idiomName: '紫霄神雷轰顶',
       color: '#7C3AED'
     });
     return true;
@@ -317,24 +699,25 @@ export class PvpDuelSession {
     this.pendingRevivePrompt = false;
     this.reviveUsed = true;
     this.playerFurnace.hp = Math.max(1, Math.round(this.playerFurnace.maxHp * 0.65));
-    this.playerFurnace.invulnTimer = 3.0;
+    this.playerFurnace.addShield(Math.round(this.playerFurnace.maxHp * 0.35));
+    this.playerFurnace.invulnTimer = 3.5;
     this.sound.playUltimateChord();
 
-    // 清扫冲过中线的敌军并赠送万能道字反攻
     for (let i = this.fighters.length - 1; i >= 0; i--) {
       const f = this.fighters[i];
-      if (f.faction === 'enemy' && f.y > 0.45) {
-        if (f.archetype === 'boss_beast') {
-          f.y = 0.25;
-          f.stunTimer = 2.5;
+      if (f.faction === 'enemy' && f.y > 0.46) {
+        if (f.isBossBeast || f.isPatriarch) {
+          f.y = 0.28;
+          f.stunTimer = 2.6;
         } else {
           this.fighters.splice(i, 1);
         }
       }
     }
     if (!this.playerBoard.spawnTileAtEmpty('wildcard_dao', 3, 0)) {
-      this.spiritStones += 90;
+      this.spiritStones += 100;
     }
+    this.refreshIdioms();
   }
 
   declineRevive(): void {
@@ -350,19 +733,94 @@ export class PvpDuelSession {
     this.playerFurnace.update(dt);
     this.enemyFurnace.update(dt);
 
-    // 基础自然回灵石 + AI 回灵石（按阶位平滑成长，不作弊救 AI）
-    this.spiritStones += dt * 4.5;
-    this.aiSpirit += dt * (4.2 + Math.min(10, this.stage * 0.28));
-
-    // 1. 敌方宗门 AI 真实抽字与合成
-    this.aiActionTimer -= dt;
-    if (this.aiActionTimer <= 0) {
-      this.aiActionTimer = Math.max(0.85, 1.75 - this.stage * 0.015);
-      this.stepAiBoard();
+    if (this.avatarSkillCd > 0) this.avatarSkillCd = Math.max(0, this.avatarSkillCd - dt);
+    if (this.terrainSkillCd > 0) this.terrainSkillCd = Math.max(0, this.terrainSkillCd - dt);
+    if (this.hasteBuffTimer > 0) this.hasteBuffTimer = Math.max(0, this.hasteBuffTimer - dt);
+    if (this.enemyBoardFreezeTimer > 0) {
+      this.enemyBoardFreezeTimer = Math.max(0, this.enemyBoardFreezeTimer - dt);
     }
 
-    // 2. 首座/大Boss阶位定时召唤镇派巨兽助阵
-    if (!this.bossSummoned) {
+    // 本尊炼气被动回血 & 金丹剑丸自动贯穿
+    if (this.avatarPower.tier >= 1) {
+      this.playerFurnace.hp = Math.min(this.playerFurnace.maxHp, this.playerFurnace.hp + dt * 1.8);
+    }
+    if (this.avatarPower.tier >= 2) {
+      this.swordPillTimer -= dt;
+      if (this.swordPillTimer <= 0) {
+        this.swordPillTimer = 9.0;
+        const enemies = this.fighters.filter((e) => e.faction === 'enemy' && e.hp > 0);
+        if (enemies.length > 0) {
+          const tgt = enemies[0];
+          const pillDmg = Math.round(55 * (1 + getRealmStage(this.save.data.realmIndex).atkBonusRatio));
+          tgt.hp -= pillDmg;
+          tgt.hitFlash = 0.1;
+          this.shots.push({
+            style: 'sword',
+            x: 0.5,
+            y: 0.88,
+            tx: tgt.x,
+            ty: tgt.y,
+            progress: 0,
+            color: '#D97706'
+          });
+        }
+      }
+    }
+
+    // 1. 中场仙晶灵脉占领判定 & 自然回灵
+    const arenaRegenBonus = this.arenaConfig.id === 'qingyun' ? 1.18 : 1.0;
+    let pMid = 0;
+    let eMid = 0;
+    for (const f of this.fighters) {
+      if (f.y >= 0.35 && f.y <= 0.65) {
+        if (f.faction === 'player') pMid++;
+        else eMid++;
+      }
+    }
+    this.crystalOwner = pMid > eMid ? 'player' : eMid > pMid ? 'enemy' : 'neutral';
+
+    const crystalBonusP = this.crystalOwner === 'player' ? 4.5 : 0;
+    const crystalBonusE = this.crystalOwner === 'enemy' ? 4.0 : 0;
+    this.spiritStones += dt * (4.4 * arenaRegenBonus + crystalBonusP);
+    if (this.enemyBoardFreezeTimer <= 0) {
+      const aiRate = this.stage <= 15 ? 3.1 : 4.0 + Math.min(9.5, this.stage * 0.12);
+      this.aiSpirit += dt * (aiRate * arenaRegenBonus + crystalBonusE);
+    }
+
+    // 2. 古战场天地环境法则周期触发
+    this.updateArenaEnvironmentLaws(dt);
+
+    // 3. 双方【护山八卦大阵】周期套盾与回血
+    this.baguaPulseTimer -= dt;
+    if (this.baguaPulseTimer <= 0) {
+      this.baguaPulseTimer = 8.0;
+      const zhenDunCount = this.playerBoard.cells.filter(
+        (c) => c.tile && (c.tile.charKey === 'zhen' || c.tile.charKey === 'dun')
+      ).length;
+      const shieldVal = Math.round(
+        (16 + zhenDunCount * 14) * (1 + this.save.data.talents.zhoutian * 0.07)
+      );
+      this.playerFurnace.addShield(shieldVal);
+      for (const f of this.fighters) {
+        if (f.faction === 'player' && f.y > 0.58) {
+          f.shield += Math.round(shieldVal * 0.65);
+        } else if (f.faction === 'enemy' && f.y < 0.42 && this.stage > 25) {
+          f.shield += Math.round(12 + this.stage * 1.2);
+        }
+      }
+    }
+
+    // 4. 敌宗 AI 门派流派抽字与合成（封盘期间暂停）
+    if (this.enemyBoardFreezeTimer <= 0) {
+      this.aiActionTimer -= dt;
+      if (this.aiActionTimer <= 0) {
+        this.aiActionTimer = this.stage <= 20 ? 2.1 : Math.max(0.95, 1.75 - this.stage * 0.004);
+        this.stepAiBoard();
+      }
+    }
+
+    // 5. 十阶/五十阶/百阶护宗神兽助阵
+    if (!this.bossSummoned && this.isBossStage) {
       this.bossSummonTimer -= dt;
       if (this.bossSummonTimer <= 0) {
         this.bossSummoned = true;
@@ -370,14 +828,41 @@ export class PvpDuelSession {
       }
     }
 
-    // 3. 双方棋盘单位驱动：召唤近战/远程立体战偶进场对推！
-    this.updateSpawnerBoard(dt);
+    // 6. 检查双方 30%（紫霄宫为 42%）残血高潮【禁地太上老祖出关！】
+    const patriarchRatio = this.arenaConfig.id === 'hongmeng' ? 0.42 : 0.32;
+    if (
+      !this.playerPatriarchSummoned &&
+      this.playerFurnace.hp > 0 &&
+      this.playerFurnace.hp <= this.playerFurnace.maxHp * patriarchRatio
+    ) {
+      this.playerPatriarchSummoned = true;
+      this.summonGrandPatriarch('player');
+    }
+    if (
+      !this.enemyPatriarchSummoned &&
+      this.stage >= 15 &&
+      this.enemyFurnace.hp > 0 &&
+      this.enemyFurnace.hp <= this.enemyFurnace.maxHp * patriarchRatio
+    ) {
+      this.enemyPatriarchSummoned = true;
+      this.summonGrandPatriarch('enemy');
+    }
 
-    // 4. 演武场近战肉搏卡位 & 远程飞剑射击步进
+    // 7. 棋盘派兵 + 诛邪外塔射击 + 战场小人慢推交锋 + 四字神通
+    this.updateSpawnerBoard(dt);
+    this.updateOuterTowers(dt);
     this.updateFieldFighters(dt);
     this.updateShots(dt);
 
-    // 5. 判定胜负
+    if (this.activeIdioms.length > 0 && this.fighters.some((f) => f.faction === 'enemy')) {
+      this.idiomCooldown -= dt;
+      if (this.idiomCooldown <= 0) {
+        this.idiomCooldown = BALANCE_CONSTANTS.IDIOM_GLOBAL_CD;
+        this.castActiveIdioms();
+      }
+    }
+
+    // 8. 胜负结算
     if (this.enemyFurnace.hp <= 0) {
       this.finishMatch(true);
     } else if (this.playerFurnace.hp <= 0 && !this.pendingRevivePrompt) {
@@ -385,8 +870,191 @@ export class PvpDuelSession {
     }
   }
 
+  private updateArenaEnvironmentLaws(dt: number): void {
+    // 离火焚天谷中场熔岩微灼烧
+    if (this.arenaConfig.id === 'lihuo') {
+      for (const f of this.fighters) {
+        if (f.y > 0.44 && f.y < 0.56 && f.shield <= 0) {
+          f.hp -= dt * (4 + this.stage * 0.4);
+        }
+      }
+    }
+
+    this.envHazardTimer -= dt;
+    if (this.envHazardTimer > 0) return;
+    this.envHazardTimer = 20;
+
+    if (this.arenaConfig.id === 'shushan') {
+      // 蜀山残剑雨刺伤无护盾单位
+      for (const f of this.fighters) {
+        if (f.shield <= 0) {
+          f.hp -= Math.round(f.maxHp * 0.08);
+          f.hitFlash = 0.08;
+        }
+      }
+      this.visualEvents.push({
+        kind: 'float_text',
+        x: 0.5,
+        y: 0.5,
+        text: '蜀山残剑雨（有护盾免伤）',
+        color: '#9A6B16'
+      });
+    } else if (this.arenaConfig.id === 'jiuxiao') {
+      // 九霄雷劫劈向全场当前血最高单位
+      const tankiest = [...this.fighters].sort((a, b) => b.hp - a.hp)[0];
+      if (tankiest) {
+        tankiest.hp -= Math.round(tankiest.maxHp * 0.16);
+        tankiest.stunTimer = 1.0;
+        this.visualEvents.push({
+          kind: 'lightning_chain',
+          x: tankiest.x,
+          y: tankiest.y,
+          points: [
+            { x: tankiest.x, y: 0.02 },
+            { x: tankiest.x, y: tankiest.y }
+          ],
+          color: '#7C3AED'
+        });
+      }
+    } else if (this.arenaConfig.id === 'hongmeng') {
+      const elems: ElementType[] = ['metal', 'wind', 'thunder', 'ice', 'fire'];
+      this.activeElementCycle =
+        elems[(elems.indexOf(this.activeElementCycle) + 1) % elems.length];
+      this.visualEvents.push({
+        kind: 'float_text',
+        x: 0.5,
+        y: 0.5,
+        text: `鸿蒙天时轮转：【${ELEMENT_META[this.activeElementCycle].name}】+55%伤!`,
+        color: ELEMENT_META[this.activeElementCycle].color
+      });
+    }
+  }
+
+  /** 禁地太上老祖破关显圣！（双方绝境高潮场面） */
+  private summonGrandPatriarch(faction: FactionId): void {
+    this.sound.playUltimateChord();
+    const isPlayer = faction === 'player';
+    const realm = getRealmStage(this.save.data.realmIndex);
+    const jindiBonus = 1 + this.save.data.talents.jindi * 0.09;
+
+    const hp = isPlayer
+      ? Math.round((520 + realm.hpBonusFlat * 1.8) * jindiBonus)
+      : Math.round(this.enemyFurnace.maxHp * 0.58);
+    const atk = isPlayer
+      ? Math.round(62 * (1 + realm.atkBonusRatio) * jindiBonus)
+      : Math.round(36 + this.stage * 5.2);
+
+    // 震退敌军并鼓舞本宗弟子！
+    for (const f of this.fighters) {
+      if (f.faction !== faction) {
+        if ((isPlayer && f.y > 0.42) || (!isPlayer && f.y < 0.58)) {
+          f.y = Math.max(0.14, Math.min(0.86, f.y + (isPlayer ? -0.18 : 0.18)));
+          f.stunTimer = Math.max(f.stunTimer, 2.0);
+        }
+      }
+    }
+    if (isPlayer) this.hasteBuffTimer = Math.max(this.hasteBuffTimer, 8.0);
+
+    this.fighters.push({
+      id: `df_${duelSeq++}`,
+      faction,
+      spriteKey: 'unit_patriarch',
+      isPatriarch: true,
+      charKey: 'fusion_zhu',
+      hanzi: '祖',
+      element: isPlayer ? 'thunder' : this.rivalProfile.mainElement,
+      isMelee: false,
+      lane: 1,
+      x: 0.5,
+      y: isPlayer ? 0.84 : 0.16,
+      hp,
+      maxHp: hp,
+      shield: Math.round(hp * 0.3),
+      atk,
+      atkInterval: 0.95,
+      atkCd: 0.3,
+      range: 0.34,
+      speed: 0.036,
+      armor: 55,
+      critRate: 0.35,
+      critMult: 2.1,
+      armorPen: 0.4,
+      dodgeRate: 0.12,
+      trueStrike: true,
+      immortalWard: true,
+      tintColor: isPlayer ? '#D97706' : '#9333EA',
+      tier: 6,
+      castAnimTimer: 0.35,
+      stunTimer: 0,
+      freezeTimer: 0,
+      slowTimer: 0,
+      burnTimer: 0,
+      burnDps: 0,
+      hitFlash: 0
+    });
+
+    this.visualEvents.push({
+      kind: 'idiom_cast',
+      x: 0.5,
+      y: isPlayer ? 0.65 : 0.28,
+      idiomName: isPlayer ? '本宗禁地·太上老祖出关！' : `${this.rivalProfile.sectTitle}·护宗老祖降临！`,
+      color: isPlayer ? '#C83E37' : '#7C3AED'
+    });
+  }
+
+  private spawnSpecialAvatarUnit(
+    faction: FactionId,
+    lane: number,
+    spawnY: number,
+    label: string,
+    spriteKey: AssetKey,
+    element: ElementType,
+    hp: number,
+    atk: number,
+    isMelee: boolean
+  ): void {
+    this.fighters.push({
+      id: `df_${duelSeq++}`,
+      faction,
+      spriteKey,
+      isPatriarch: spriteKey === 'unit_patriarch',
+      charKey: 'fusion_yu',
+      hanzi: label.slice(0, 1),
+      element,
+      isMelee,
+      lane,
+      x: 0.2 + lane * 0.3,
+      y: spawnY,
+      hp: Math.round(hp),
+      maxHp: Math.round(hp),
+      shield: Math.round(hp * 0.2),
+      atk: Math.round(atk),
+      atkInterval: 0.85,
+      atkCd: 0.2,
+      range: isMelee ? 0.095 : 0.32,
+      speed: 0.052,
+      armor: 35,
+      critRate: 0.3,
+      critMult: 2.0,
+      armorPen: 0.3,
+      dodgeRate: 0.1,
+      trueStrike: true,
+      immortalWard: false,
+      tintColor: '#D97706',
+      tier: 5,
+      castAnimTimer: 0.25,
+      stunTimer: 0,
+      freezeTimer: 0,
+      slowTimer: 0,
+      burnTimer: 0,
+      burnDps: 0,
+      hitFlash: 0
+    });
+  }
+
   private stepAiBoard(): void {
-    // 优先尝试合成已有同字同级牌
+    // 30阶以上宗门首座懂得同字升阶与跨字融合！
+    const allowFusion = this.stage > 28;
     for (let i = 0; i < this.enemyTiles.length; i++) {
       const a = this.enemyTiles[i];
       if (!a) continue;
@@ -395,11 +1063,12 @@ export class PvpDuelSession {
         if (!b) continue;
         const prev = this.mergeRule.previewMerge(a, b);
         if (prev.canMerge && prev.resultCharKey && prev.resultTier) {
+          if (prev.isFusion && !allowFusion) continue;
           this.enemyTiles[i] = {
             uid: createTileUid(),
             charKey: prev.resultCharKey,
             tier: prev.resultTier,
-            attackCooldown: 1.0,
+            attackCooldown: 1.1,
             produceTimer: 0,
             mergeAnimTimer: 0.3,
             blessSpeedBonus: 0
@@ -424,14 +1093,24 @@ export class PvpDuelSession {
     });
     if (emptyIdx.length === 0) return false;
     const slot = this.rng.pick(emptyIdx);
-    const highChance = Math.min(0.45, this.stage * 0.012);
+    const highChance = this.stage <= 15 ? 0.05 : Math.min(0.45, this.stage * 0.006);
     const tier = this.rng.next() < highChance ? 2 : 1;
-    const picked = this.rng.pick(BASIC_CHARS);
+
+    // 70% 概率抽取该门派擅长的本命字，展现鲜明门派流派特色！
+    let charKey = this.rng.pick(BASIC_CHARS).key;
+    if (this.rng.next() < 0.72 && this.rivalProfile.favoredCharKeys.length > 0) {
+      const candidate = this.rng.pick(this.rivalProfile.favoredCharKeys);
+      if (!candidate.startsWith('fusion_') || this.stage > 80) {
+        charKey = candidate;
+      }
+    }
+    void FUSION_RECIPES;
+
     this.enemyTiles[slot] = {
       uid: createTileUid(),
-      charKey: picked.key,
-      tier,
-      attackCooldown: 1.2,
+      charKey,
+      tier: charKey.startsWith('fusion_') ? Math.max(2, tier) : tier,
+      attackCooldown: 1.3,
       produceTimer: 0,
       mergeAnimTimer: 0.25,
       blessSpeedBonus: 0
@@ -440,12 +1119,7 @@ export class PvpDuelSession {
   }
 
   private summonEnemyBossBeast(): void {
-    const sprites: BossSpriteKey[] = [
-      'boss_bear',
-      'boss_fox',
-      'boss_tortoise',
-      'boss_tiger'
-    ];
+    const sprites: BossSpriteKey[] = ['boss_bear', 'boss_fox', 'boss_tortoise', 'boss_tiger'];
     const sprite: BossSpriteKey =
       this.stage % 100 === 0
         ? 'boss_emperor100'
@@ -453,31 +1127,43 @@ export class PvpDuelSession {
           ? 'boss_demon50'
           : sprites[Math.floor(this.stage / 10) % sprites.length];
 
-    const hp = Math.round(
-      (220 + this.stage * 55 + Math.pow(this.stage, 1.6) * 10) *
-        (this.stage % 50 === 0 ? 1.6 : 1)
-    );
+    const hp = Math.round(this.enemyFurnace.maxHp * 0.45);
     this.fighters.push({
       id: `df_${duelSeq++}`,
       faction: 'enemy',
-      archetype: 'boss_beast',
+      spriteKey: 'unit_summon_qilin',
       bossSprite: sprite,
-      title: this.isBossStage ? this.bossRankTag : '护宗灵兽',
+      isBossBeast: true,
+      charKey: 'dun',
+      hanzi: '兽',
+      element: this.rivalProfile.mainElement,
       isMelee: true,
       lane: 1,
       x: 0.5,
-      y: 0.14,
+      y: 0.16,
       hp,
       maxHp: hp,
-      atk: Math.round(28 + this.stage * 4.5),
-      atkInterval: 1.15,
-      atkCd: 0.5,
-      range: 0.13,
-      speed: 0.065,
-      armor: 30,
+      shield: 0,
+      atk: Math.round(28 + this.stage * 3.2),
+      atkInterval: 1.2,
+      atkCd: 0.4,
+      range: 0.11,
+      speed: 0.036,
+      armor: 38,
+      critRate: 0.18,
+      critMult: 1.8,
+      armorPen: 0.2,
+      dodgeRate: 0.08,
+      trueStrike: false,
+      immortalWard: false,
       tintColor: '#C83E37',
       tier: 5,
+      castAnimTimer: 0,
       stunTimer: 0,
+      freezeTimer: 0,
+      slowTimer: 0,
+      burnTimer: 0,
+      burnDps: 0,
       hitFlash: 0
     });
     this.sound.playUltimateChord();
@@ -488,17 +1174,19 @@ export class PvpDuelSession {
     const realm = getRealmStage(this.save.data.realmIndex);
     const playerMult = 1 + realm.atkBonusRatio + tal.jianxin * 0.05;
 
-    // 玩家棋盘：聚字产灵石，战斗字按冷却派出立体近战/远程战偶！
+    let activeJu = 0;
     for (const cell of this.playerBoard.cells) {
       const t = cell.tile;
       if (!t) continue;
       if (t.mergeAnimTimer > 0) t.mergeAnimTimer = Math.max(0, t.mergeAnimTimer - dt);
 
       if (t.charKey === 'ju' || t.charKey === 'fusion_xian') {
+        activeJu++;
         t.produceTimer += dt;
         if (t.produceTimer >= 3.0) {
           t.produceTimer -= 3.0;
-          const gain = (t.charKey === 'fusion_xian' ? 14 : 6) * t.tier;
+          const soft = activeJu > BALANCE_CONSTANTS.MAX_ACTIVE_JU ? 0.5 : 1.0;
+          const gain = Math.round((t.charKey === 'fusion_xian' ? 15 : 7) * t.tier * soft);
           this.spiritStones += gain;
         }
         continue;
@@ -506,7 +1194,7 @@ export class PvpDuelSession {
       if (t.charKey === 'zhen') continue;
 
       const buffs = this.playerBoard.getCellBuffs(cell.row, cell.col, false);
-      const spawnEvery = Math.max(2.2, 4.6 - t.tier * 0.25) / (1 + buffs.atkSpeedBonus * 0.5);
+      const spawnEvery = Math.max(2.1, 4.4 - t.tier * 0.22) / (1 + buffs.atkSpeedBonus * 0.45);
       t.attackCooldown -= dt;
       if (t.attackCooldown <= 0) {
         t.attackCooldown = spawnEvery;
@@ -515,16 +1203,22 @@ export class PvpDuelSession {
       }
     }
 
-    // 敌方棋盘派兵
-    const enemyMult = 0.88 + this.stage * 0.14 + Math.pow(this.stage, 1.25) * 0.04;
+    if (this.enemyBoardFreezeTimer > 0) return;
+
+    // 敌宗按阶段难度曲线派兵（1~15阶温柔教学，高阶稳步增强）
+    const enemyMult =
+      this.stage <= 15
+        ? 0.68 + this.stage * 0.05
+        : 1.45 + (this.stage - 15) * 0.11 + Math.pow(this.stage, 1.22) * 0.03;
+
     this.enemyTiles.forEach((t, idx) => {
       if (!t) return;
       if (t.charKey === 'zhen' || t.charKey === 'ju') {
-        this.aiSpirit += dt * 1.8 * t.tier;
+        this.aiSpirit += dt * 1.5 * t.tier;
         return;
       }
       t.attackCooldown -= dt;
-      const spawnEvery = Math.max(2.6, 5.0 - t.tier * 0.22);
+      const spawnEvery = this.stage <= 15 ? 5.2 : Math.max(2.5, 4.8 - t.tier * 0.2);
       if (t.attackCooldown <= 0) {
         t.attackCooldown = spawnEvery;
         const lane = idx % 3;
@@ -539,129 +1233,270 @@ export class PvpDuelSession {
     lane: number,
     statMult: number
   ): void {
-    // 限制场上同阵营最大战偶数防卡顿
     const count = this.fighters.filter((f) => f.faction === faction).length;
-    if (count >= 18) return;
+    if (count >= 30) return;
 
     const cfg = ALL_CHARS_MAP[tile.charKey];
     if (!cfg) return;
 
-    // 区分近战前排 vs 远程后排输出！
+    const tal = this.save.data.talents;
     const isTankMelee = tile.charKey === 'dun' || tile.charKey === 'fusion_lian';
-    const isAssassMelee = tile.charKey === 'feng' || tile.charKey === 'jian';
-    const isQilin = cfg.kind === 'fusion' && tile.tier >= 3 && (isTankMelee || tile.charKey === 'fusion_yu');
-    const isSwordRanged = tile.charKey === 'fusion_yu' || tile.charKey === 'fusion_zhu' || tile.charKey === 'wildcard_dao';
+    const isBladeMelee = tile.charKey === 'jian' || tile.charKey === 'wildcard_dao';
+    const isMelee = isTankMelee || isBladeMelee;
 
-    let archetype: FieldFighterArchetype = 'mage';
-    let isMelee = false;
-    if (isQilin) {
-      archetype = 'qilin';
-      isMelee = true;
-    } else if (isTankMelee || isAssassMelee) {
-      archetype = 'guard';
-      isMelee = true;
-    } else if (isSwordRanged) {
-      archetype = 'sword';
-      isMelee = false;
-    } else {
-      archetype = 'mage';
-      isMelee = false;
-    }
+    const tierScale = Math.pow(1.88, tile.tier - 1) * (cfg.kind === 'fusion' ? 1.85 : 1.0);
+    // 厚血慢推模型：前排重盾血量丰厚能顶几十刀，远程后排脆但法术猛！
+    const baseHp = isTankMelee ? 260 : isMelee ? 175 : 96;
+    const baseAtk = isTankMelee ? 15 : isMelee ? 23 : 27;
 
-    const tierScale = Math.pow(1.95, tile.tier - 1) * (cfg.kind === 'fusion' ? 1.85 : 1.0);
-    const baseHp = isTankMelee ? 135 : isMelee ? 88 : 54;
-    const baseAtk = isTankMelee ? 12 : isMelee ? 19 : 24;
+    const hpTalentMult = faction === 'player' ? 1 + tal.xuanjia * 0.06 : 1.0;
+    const fusionTalentMult =
+      faction === 'player' && cfg.kind === 'fusion' ? 1 + tal.wanfa * 0.05 : 1.0;
 
-    const hp = Math.round(baseHp * tierScale * statMult);
-    const atk = Math.round(baseAtk * tierScale * statMult);
-    const laneX = 0.2 + lane * 0.3 + (this.rng.next() - 0.5) * 0.05;
+    const hp = Math.round(baseHp * tierScale * statMult * hpTalentMult);
+    const atk = Math.round(baseAtk * tierScale * statMult * fusionTalentMult);
+
+    // 若已拔掉敌方对应侧外塔，出兵阵线自动前推！
+    const enemyLaneTowerDestroyed = this.outerTowers.some(
+      (tw) => tw.faction !== faction && tw.lane === lane && tw.destroyed
+    );
+    const startY =
+      faction === 'player'
+        ? enemyLaneTowerDestroyed
+          ? 0.78
+          : 0.86
+        : enemyLaneTowerDestroyed
+          ? 0.22
+          : 0.14;
+
+    const laneX = 0.2 + lane * 0.3 + (this.rng.next() - 0.5) * 0.06;
+    const baseSpd = isTankMelee ? 0.038 : isMelee ? 0.052 : 0.041;
+    const arenaSpdMod = this.arenaConfig.id === 'beiming' ? 0.8 : 1.0;
 
     this.fighters.push({
       id: `df_${duelSeq++}`,
       faction,
-      archetype,
-      title: `Lv.${tile.tier}${cfg.hanzi}`,
+      spriteKey: getCharFigurineKey(tile.charKey),
+      charKey: tile.charKey,
+      hanzi: cfg.hanzi,
+      element: cfg.element,
       isMelee,
       lane,
       x: laneX,
-      y: faction === 'player' ? 0.88 : 0.12,
+      y: startY,
       hp,
       maxHp: hp,
+      shield: isTankMelee ? Math.round(hp * 0.18) : 0,
       atk,
-      atkInterval: isMelee ? 0.85 : 1.05,
-      atkCd: 0.2,
-      range: isMelee ? 0.11 : 0.38,
-      speed: isTankMelee ? 0.085 : isMelee ? 0.12 : 0.075,
-      armor: isTankMelee ? 35 : isMelee ? 15 : 0,
+      atkInterval: isMelee ? 0.92 : 1.12,
+      atkCd: 0.25,
+      range: isMelee ? 0.088 : 0.33,
+      speed: baseSpd * arenaSpdMod * (faction === 'player' && this.avatarPower.tier >= 3 ? 1.1 : 1.0),
+      armor: isTankMelee ? 42 : isMelee ? 20 : 5,
+      critRate:
+        cfg.critRate +
+        (faction === 'player' ? tal.tiangang * 0.008 : 0) +
+        (this.arenaConfig.id === 'shushan' && cfg.element === 'metal' ? 0.15 : 0),
+      critMult: cfg.critMult + (faction === 'player' ? tal.tiangang * 0.02 : 0),
+      armorPen: cfg.armorPen + (faction === 'player' ? tal.pomo * 0.01 : 0),
+      dodgeRate:
+        this.arenaConfig.id === 'jiuxiao'
+          ? 0
+          : (tile.charKey === 'feng' ? 0.18 : 0.05) +
+            (faction === 'player' ? tal.liuyun * 0.007 : 0),
+      trueStrike: cfg.trueStrike || this.arenaConfig.id === 'jiuxiao',
+      immortalWard: faction === 'player' && this.avatarPower.tier >= 5 && tile.tier >= 4,
       tintColor: cfg.colorAccent,
       tier: tile.tier,
+      castAnimTimer: 0,
       stunTimer: 0,
+      freezeTimer: 0,
+      slowTimer: 0,
+      burnTimer: 0,
+      burnDps: 0,
       hitFlash: 0
     });
   }
 
+  private updateOuterTowers(dt: number): void {
+    for (const tw of this.outerTowers) {
+      if (tw.destroyed) continue;
+      if (tw.hitFlash > 0) tw.hitFlash = Math.max(0, tw.hitFlash - dt);
+      if (tw.faction === 'enemy' && this.enemyBoardFreezeTimer > 0) continue;
+
+      tw.atkCd -= dt;
+      if (tw.atkCd > 0) continue;
+
+      const target = this.fighters
+        .filter(
+          (f) =>
+            f.faction !== tw.faction &&
+            f.hp > 0 &&
+            Math.hypot(f.x - tw.x, f.y - tw.y) <= 0.34
+        )
+        .sort((a, b) => Math.hypot(a.x - tw.x, a.y - tw.y) - Math.hypot(b.x - tw.x, b.y - tw.y))[0];
+
+      if (target) {
+        tw.atkCd = 1.05;
+        this.dealDamageToFighter(target, tw.atk, 'metal', 0.15, 1.6, 0.2, true);
+        this.shots.push({
+          style: 'sword',
+          x: tw.x,
+          y: tw.y,
+          tx: target.x,
+          ty: target.y,
+          progress: 0,
+          color: tw.faction === 'player' ? '#D97706' : '#7C3AED'
+        });
+      }
+    }
+  }
+
   private updateFieldFighters(dt: number): void {
+    const playerElemBonus =
+      this.save.data.talents.pomo * 0.015 + (this.avatarPower.tier >= 3 ? 0.25 : 0);
+
     for (let i = this.fighters.length - 1; i >= 0; i--) {
       const f = this.fighters[i];
       if (f.hitFlash > 0) f.hitFlash = Math.max(0, f.hitFlash - dt);
+      if (f.castAnimTimer > 0) f.castAnimTimer = Math.max(0, f.castAnimTimer - dt);
+      if (f.slowTimer > 0) f.slowTimer = Math.max(0, f.slowTimer - dt);
+      if (f.burnTimer > 0) {
+        f.burnTimer = Math.max(0, f.burnTimer - dt);
+        f.hp -= f.burnDps * dt;
+      }
+
+      if (f.freezeTimer > 0) {
+        f.freezeTimer = Math.max(0, f.freezeTimer - dt);
+        continue;
+      }
       if (f.stunTimer > 0) {
         f.stunTimer = Math.max(0, f.stunTimer - dt);
         continue;
       }
 
-      const dir = f.faction === 'player' ? -1 : 1; // 玩家向上推(-1)，AI向下推(+1)
-      const enemyFurnaceY = f.faction === 'player' ? 0.08 : 0.92;
+      const dir = f.faction === 'player' ? -1 : 1;
+      const enemyFurnaceY = f.faction === 'player' ? 0.09 : 0.91;
 
-      // 寻找同战线或邻近射程内最近的敌方单位
+      // 1. 索敌：寻找射程内敌方修士
       let nearestEnemy: DuelFighter | null = null;
       let minDist = Infinity;
       for (const other of this.fighters) {
         if (other.faction === f.faction || other.hp <= 0) continue;
         if (Math.abs(other.lane - f.lane) > (f.isMelee ? 0 : 1)) continue;
         const forwardDist = (other.y - f.y) * dir;
-        if (forwardDist >= -0.05 && forwardDist < minDist) {
+        if (forwardDist >= -0.06 && forwardDist < minDist) {
           minDist = forwardDist;
           nearestEnemy = other;
         }
       }
 
+      // 2. 寻找本战线尚未摧毁的敌方【诛邪飞剑外塔】
+      const enemyTower = this.outerTowers.find(
+        (tw) =>
+          tw.faction !== f.faction &&
+          !tw.destroyed &&
+          tw.lane === f.lane &&
+          (tw.y - f.y) * dir >= -0.05
+      );
+      const distToTower = enemyTower ? Math.abs(enemyTower.y - f.y) : Infinity;
       const distToFurnace = Math.abs(enemyFurnaceY - f.y);
 
+      // 计算古战场与道祖帝域攻速加成
+      let hasteMult = 1.0;
+      if (f.faction === 'player') {
+        hasteMult += this.save.data.talents.liuyun * 0.012;
+        if (this.hasteBuffTimer > 0) hasteMult += 0.42;
+      } else if (this.avatarPower.tier >= 6 && f.y > 0.5) {
+        hasteMult *= 0.82; // 鸿蒙帝域压制入侵敌军攻速
+      }
+      if (this.arenaConfig.id === 'shushan' && f.element === 'metal') hasteMult += 0.2;
+      if (f.slowTimer > 0) hasteMult *= 0.65;
+
+      // 计算古战场环境增伤
+      let arenaDmgMult = 1.0;
+      if (this.arenaConfig.id === 'lihuo' && f.element === 'fire') arenaDmgMult += 0.3;
+      if (this.arenaConfig.id === 'jiuxiao' && f.element === 'thunder') arenaDmgMult += 0.35;
+      if (this.arenaConfig.id === 'hongmeng' && f.element === this.activeElementCycle) {
+        arenaDmgMult += 0.55;
+      }
+
       if (nearestEnemy && minDist <= f.range) {
-        // 射程内交火（近战正面顶盾挥砍，远程发射灵弹）
-        f.atkCd -= dt;
+        f.atkCd -= dt * hasteMult;
         if (f.atkCd <= 0) {
           f.atkCd = f.atkInterval;
-          const mitigated = Math.max(1, Math.round((f.atk * 100) / (100 + nearestEnemy.armor)));
-          nearestEnemy.hp -= mitigated;
-          nearestEnemy.hitFlash = 0.08;
-          if (!f.isMelee) {
-            this.shots.push({
-              x: f.x,
-              y: f.y,
-              tx: nearestEnemy.x,
-              ty: nearestEnemy.y,
-              progress: 0,
-              color: f.faction === 'player' ? f.tintColor : '#9333EA'
-            });
+          f.castAnimTimer = 0.22;
+          const elemRes = getElementCounterResult(f.element, nearestEnemy.element);
+          const elemMult =
+            elemRes.relation === 'counter'
+              ? elemRes.mult + (f.faction === 'player' ? playerElemBonus : 0)
+              : elemRes.mult;
+
+          const landed = this.dealDamageToFighter(
+            nearestEnemy,
+            f.atk * arenaDmgMult * elemMult,
+            f.element,
+            f.critRate,
+            f.critMult,
+            f.armorPen,
+            f.trueStrike
+          );
+
+          if (landed) {
+            if (f.element === 'ice') {
+              nearestEnemy.slowTimer = 2.4;
+              if (f.charKey === 'fusion_jie') {
+                nearestEnemy.freezeTimer = this.arenaConfig.id === 'beiming' ? 2.0 : 1.1;
+              }
+            } else if (f.element === 'fire') {
+              nearestEnemy.burnTimer = 2.5;
+              nearestEnemy.burnDps = f.atk * 0.25;
+            }
+          }
+
+          this.emitAttackVisual(f, nearestEnemy.x, nearestEnemy.y);
+        }
+      } else if (enemyTower && distToTower <= f.range) {
+        // 集火拔除敌方左右翼飞剑外塔！
+        f.atkCd -= dt * hasteMult;
+        if (f.atkCd <= 0) {
+          f.atkCd = f.atkInterval;
+          f.castAnimTimer = 0.22;
+          const dmg = Math.max(4, Math.round(applyArmorDamage(f.atk * 0.72, enemyTower.armor, f.armorPen)));
+          if (enemyTower.shield > 0) {
+            const absorb = Math.min(enemyTower.shield, dmg);
+            enemyTower.shield -= absorb;
+            enemyTower.hp -= dmg - absorb;
+          } else {
+            enemyTower.hp -= dmg;
+          }
+          enemyTower.hitFlash = 0.1;
+          this.emitAttackVisual(f, enemyTower.x, enemyTower.y);
+
+          if (enemyTower.hp <= 0 && !enemyTower.destroyed) {
+            enemyTower.destroyed = true;
+            this.sound.playMerge(true);
+            if (f.faction === 'player') {
+              this.spiritStones += 75;
+              this.save.addBountyProgress('pvp_win_or_tower', 1);
+              this.visualEvents.push({
+                kind: 'float_text',
+                x: enemyTower.x,
+                y: enemyTower.y,
+                text: '击破敌宗外塔 +75灵石！',
+                color: '#D97706'
+              });
+            }
           }
         }
       } else if (distToFurnace <= f.range) {
-        // 直接攻击对方宗门丹炉！
-        f.atkCd -= dt;
+        // 攻打敌宗镇派紫金大殿！
+        f.atkCd -= dt * hasteMult;
         if (f.atkCd <= 0) {
           f.atkCd = f.atkInterval;
-          if (!f.isMelee) {
-            this.shots.push({
-              x: f.x,
-              y: f.y,
-              tx: 0.5,
-              ty: enemyFurnaceY,
-              progress: 0,
-              color: f.faction === 'player' ? '#C83E37' : '#7C3AED'
-            });
-          }
-          const furnaceDmg = Math.max(4, Math.round(f.atk * 0.42));
+          f.castAnimTimer = 0.22;
+          this.emitAttackVisual(f, 0.5, enemyFurnaceY);
+          const furnaceDmg = Math.max(4, Math.round(f.atk * 0.36));
           if (f.faction === 'player') {
             this.enemyFurnace.takeDamage(furnaceDmg);
           } else {
@@ -677,28 +1512,141 @@ export class PvpDuelSession {
           }
         }
       } else {
-        // 向前推进兵线
-        f.y = Math.max(0.08, Math.min(0.92, f.y + dir * f.speed * dt));
+        // 稳步向前推进战线
+        const moveSpd =
+          f.speed *
+          (f.slowTimer > 0 ? 0.6 : 1.0) *
+          (f.faction === 'player' && this.hasteBuffTimer > 0 ? 1.35 : 1.0);
+        f.y = Math.max(0.1, Math.min(0.9, f.y + dir * moveSpd * dt));
       }
     }
 
-    // 清理阵亡战偶并给击杀方奖励灵石
+    // 清理阵亡战偶（处理真仙境仙衣免死一次！）
     for (let i = this.fighters.length - 1; i >= 0; i--) {
-      if (this.fighters[i].hp <= 0) {
-        const dead = this.fighters[i];
-        if (dead.faction === 'enemy') {
-          this.spiritStones += dead.archetype === 'boss_beast' ? 85 : 8 + dead.tier * 3;
+      const unit = this.fighters[i];
+      if (unit.hp <= 0) {
+        if (unit.immortalWard) {
+          unit.immortalWard = false;
+          unit.hp = Math.round(unit.maxHp * 0.35);
+          unit.shield = Math.round(unit.maxHp * 0.25);
+          this.visualEvents.push({
+            kind: 'float_text',
+            x: unit.x,
+            y: unit.y - 0.03,
+            text: '仙衣护体！',
+            color: '#D97706'
+          });
+          continue;
+        }
+        if (unit.faction === 'enemy') {
+          this.spiritStones += unit.isBossBeast || unit.isPatriarch ? 85 : 6 + unit.tier * 3;
         } else {
-          this.aiSpirit += 8 + dead.tier * 2;
+          this.aiSpirit += 6 + unit.tier * 2;
         }
         this.fighters.splice(i, 1);
       }
     }
   }
 
+  private dealDamageToFighter(
+    target: DuelFighter,
+    rawAtk: number,
+    atkElem: ElementType,
+    critRate: number,
+    critMult: number,
+    armorPen: number,
+    trueStrike: boolean
+  ): boolean {
+    if (!trueStrike && target.dodgeRate > 0 && target.freezeTimer <= 0 && this.rng.next() < target.dodgeRate) {
+      return false;
+    }
+    const isCrit = this.rng.next() < critRate;
+    const dmg = Math.max(
+      1,
+      Math.round(applyArmorDamage(rawAtk * (isCrit ? critMult : 1), target.armor, armorPen))
+    );
+    if (target.shield > 0) {
+      const absorb = Math.min(target.shield, dmg);
+      target.shield -= absorb;
+      target.hp -= dmg - absorb;
+    } else {
+      target.hp -= dmg;
+    }
+    target.hitFlash = 0.08;
+    void atkElem;
+    return true;
+  }
+
+  private emitAttackVisual(f: DuelFighter, tx: number, ty: number): void {
+    if (f.isMelee) {
+      this.shots.push({
+        style: 'cleave',
+        x: f.x,
+        y: f.y,
+        tx,
+        ty,
+        progress: 0.3,
+        color: f.tintColor
+      });
+      return;
+    }
+    const style: DuelShot['style'] =
+      f.element === 'thunder'
+        ? 'thunder'
+        : f.element === 'fire'
+          ? 'fire'
+          : f.element === 'ice'
+            ? 'ice'
+            : f.element === 'wind'
+              ? 'wind'
+              : 'sword';
+    this.shots.push({
+      style,
+      x: f.x,
+      y: f.y,
+      tx,
+      ty,
+      progress: 0,
+      color: f.faction === 'player' ? f.tintColor : '#7C3AED'
+    });
+  }
+
+  private castActiveIdioms(): void {
+    const yanchuMult = 1 + this.save.data.talents.yanchu * 0.08;
+    let boardAtk = 50;
+    for (const c of this.playerBoard.cells) {
+      if (c.tile && ALL_CHARS_MAP[c.tile.charKey]) {
+        boardAtk += getCharPanelAtk(c.tile.charKey, c.tile.tier);
+      }
+    }
+    for (const idm of this.activeIdioms.slice(0, BALANCE_CONSTANTS.IDIOM_MAX_ACTIVE)) {
+      this.sound.playUltimateChord();
+      if (idm.id === 'tong_qiang_tie_bi') {
+        this.playerFurnace.healByMaxRatio(0.2);
+        this.playerFurnace.addShield(Math.round(this.playerFurnace.maxHp * 0.25));
+      } else {
+        const dmg = Math.round((idm.flatBaseDmg + boardAtk * (idm.atkScalePercent / 100)) * yanchuMult * 0.65);
+        for (const e of this.fighters) {
+          if (e.faction === 'enemy') {
+            e.hp -= dmg;
+            e.hitFlash = 0.14;
+            if (idm.id === 'bing_huo_liang_chong') e.freezeTimer = Math.max(e.freezeTimer, 1.6);
+          }
+        }
+      }
+      this.visualEvents.push({
+        kind: 'idiom_cast',
+        x: 0.5,
+        y: 0.42,
+        idiomName: idm.name,
+        color: idm.accentColor
+      });
+    }
+  }
+
   private updateShots(dt: number): void {
     for (let i = this.shots.length - 1; i >= 0; i--) {
-      this.shots[i].progress += dt * 4.5;
+      this.shots[i].progress += dt * 4.2;
       if (this.shots[i].progress >= 1) {
         this.shots.splice(i, 1);
       }
@@ -708,10 +1656,15 @@ export class PvpDuelSession {
   private finishMatch(won: boolean): void {
     this.ended = true;
     this.victory = won;
-    this.earnedCultivation = this.save.recordRunEnd(this.stage, 'pvp_duel', won);
+    this.earnedCultivation = this.save.recordRunEnd(
+      this.stage,
+      'pvp_duel',
+      won,
+      this.arenaConfig.cultivationMult
+    );
     this.summaryText = won
-      ? `成功击破【${this.rivalName}】护宗丹炉，晋升斗法第 ${this.stage + 1} 阶！`
-      : `惜败于【${this.rivalName}】，带回斗法修为精进道基再战！`;
+      ? `于【${this.arenaConfig.name}】击破${this.rivalProfile.masterName}山门，晋升第 ${Math.min(1500, this.stage + 1)} 阶！`
+      : `惜败于【${this.rivalProfile.masterName}】，带回论道修为精进道基再战！`;
     this.sound.playUltimateChord();
   }
 }
