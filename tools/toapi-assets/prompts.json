@@ -1,0 +1,142 @@
+{
+  "rawDir": "tools/toapi-assets/raw",
+  "outputDir": "public/assets",
+  "items": [
+    {
+      "rawFile": "raw_bg_home.png",
+      "outFile": "bg_home.webp",
+      "kind": "bg",
+      "targetSize": [750, 1334],
+      "size": "9:16",
+      "prompt": "Flat Chinese Song-dynasty ink wash and mineral pigment gouache vertical illustration, serene immortal sect mountain gate in distant misty peaks at top 25 percent of frame, tiny silhouette of ancient pavilion and pine branches on cliffs, drifting pale ink clouds, warm antique xuan rice paper background (#F3EDE2 to #E4D8C3) with ultra-clean vast empty unpainted space in the middle and bottom 70 percent for UI layout, muted slate blue-grey (#4B5968) and soft warm ochre accents, hand-painted fine brush texture, matte finish, museum art print quality, STRICT RULE: NO 3D render, NO glossy plastic, NO neon, NO text, NO Chinese characters, NO calligraphy, NO seals, NO watermark"
+    },
+    {
+      "rawFile": "raw_bg_battle.png",
+      "outFile": "bg_battle.webp",
+      "kind": "bg",
+      "targetSize": [750, 1334],
+      "size": "9:16",
+      "prompt": "Flat Chinese Song-dynasty ink wash and mineral pigment gouache vertical game background, top 28 percent shows misty mountain pass with ancient stone torii cliffs and swirling dark ink clouds where monsters emerge, middle and lower 72 percent is completely clean uncluttered warm antique xuan rice paper (#F3EDE2) texture reserved for game board, subtle ink wash vignette at far left and right edges only, harmonious muted slate grey (#4B5968) and warm beige palette matching Song landscape scroll, matte hand-painted paper grain, STRICT RULE: NO 3D render, NO glossy lighting, NO neon, NO text, NO Chinese characters, NO grid, NO characters, NO watermark"
+    },
+    {
+      "rawFile": "raw_bg_pvp.png",
+      "outFile": "bg_pvp.webp",
+      "kind": "bg",
+      "targetSize": [750, 1334],
+      "size": "9:16",
+      "prompt": "Flat Chinese Song-dynasty ink wash and mineral pigment gouache symmetrical vertical arena background, top and bottom clean warm antique xuan rice paper (#F3EDE2) spaces, subtle misty pine cliff silhouettes only at extreme corners, delicate horizontal golden-ochre cloud mist dividing line across exact center, refined traditional Chinese painting aesthetic, matte paper texture, STRICT RULE: NO 3D render, NO neon, NO text, NO Chinese characters, NO symbols, NO watermark"
+    },
+    {
+      "rawFile": "raw_furnace_jade.png",
+      "outFile": "furnace_jade.png",
+      "kind": "cutout",
+      "targetSize": [256, 256],
+      "size": "1:1",
+      "prompt": "Flat Chinese Song-dynasty gongbi fine-line mineral pigment illustration of a sacred ancient celadon jade and matte aged bronze three-legged alchemy cauldron furnace, symmetrical front view centered, delicate muted gold filigree cloud motifs on belly, warm amber spiritual mist gently rising from lid, crisp dark ink brush outline (#1F1B18), hand-painted matte mineral gouache texture, strictly isolated on a flat uniform pure chroma-key green (#00FF00) background, NO floor, NO cast shadow, NO floating particles outside object, NO 3D plastic gloss, NO text, NO Chinese characters, NO watermark"
+    },
+    {
+      "rawFile": "raw_furnace_melt.png",
+      "outFile": "furnace_melt.png",
+      "kind": "cutout",
+      "targetSize": [256, 256],
+      "size": "1:1",
+      "prompt": "Flat Chinese Song-dynasty gongbi fine-line mineral pigment illustration of a compact round dark iron and cinnabar-red three-legged smelting stove pot, open top mouth glowing with warm amber-gold firelight inside, crisp dark ink brush outline (#1F1B18), matte mineral pigment texture, strictly isolated on a flat uniform pure chroma-key green (#00FF00) background, NO floor, NO cast shadow, NO 3D render, NO text, NO Chinese characters, NO watermark"
+    },
+    {
+      "rawFile": "raw_spirit_brush.png",
+      "outFile": "spirit_brush.png",
+      "kind": "cutout",
+      "targetSize": [256, 256],
+      "size": "1:1",
+      "prompt": "Flat Chinese Song-dynasty gongbi fine-line mineral pigment illustration of an immortal calligraphy brush tilted at 45 degrees, carved pale celadon jade handle with tiny matte gold ferrule, soft wolf-hair brush tip dipped in rich vermilion cinnabar red ink (#C83E37), crisp dark ink outline, matte hand-painted gouache look, strictly isolated on a flat uniform pure chroma-key green (#00FF00) background, NO cast shadow, NO floating splatters, NO 3D render, NO text, NO Chinese characters, NO watermark"
+    },
+    {
+      "rawFile": "raw_scroll_ornament.png",
+      "outFile": "scroll_panel_ornament.png",
+      "kind": "cutout",
+      "targetSize": [512, 128],
+      "size": "16:9",
+      "prompt": "Flat Chinese Song-dynasty gongbi decorative horizontal scroll header ornament, symmetrical minimalist auspicious cloud motif in muted celadon jade, cinnabar red, and antique matte gold filigree with fine dark ink linework, wide slim horizontal banner decoration, strictly isolated on a flat uniform pure chroma-key green (#00FF00) background, NO drop shadow, NO 3D gloss, NO text, NO Chinese characters, NO letters, NO watermark"
+    },
+    {
+      "rawFile": "raw_btn_primary.png",
+      "outFile": "btn_primary.png",
+      "kind": "cutout",
+      "targetSize": [440, 128],
+      "size": "16:9",
+      "prompt": "Flat Chinese Song-dynasty gongbi game UI blank plaque button frame, wide horizontal octagonal carved cinnabar-red lacquer tablet (#C83E37) with double antique matte gold cloud-pattern border (#E8B858) and tiny jade corner inlays, completely blank flat clean center area for programmatic text overlay, crisp hand-drawn ink linework, matte mineral pigment texture, strictly isolated on a flat uniform pure chroma-key green (#00FF00) background, NO shadow, NO 3D bevel plastic, STRICT RULE: NO text, NO Chinese characters, NO symbols in center, NO watermark"
+    },
+    {
+      "rawFile": "raw_btn_secondary.png",
+      "outFile": "btn_secondary.png",
+      "kind": "cutout",
+      "targetSize": [340, 108],
+      "size": "16:9",
+      "prompt": "Flat Chinese Song-dynasty gongbi game UI blank secondary plaque button frame, wide horizontal carved warm white-celadon jade tablet (#EAE2D3) with delicate antique bronze-gold border (#B69B72) and traditional corner fretwork, completely blank clean center area for programmatic text overlay, fine dark ink outline, matte mineral gouache texture, strictly isolated on a flat uniform pure chroma-key green (#00FF00) background, NO shadow, NO 3D plastic, STRICT RULE: NO text, NO Chinese characters, NO symbols in center, NO watermark"
+    },
+    {
+      "rawFile": "raw_app_icon.png",
+      "outFile": "app_icon.png",
+      "kind": "icon",
+      "targetSize": [512, 512],
+      "size": "1:1",
+      "prompt": "Refined Chinese Song-dynasty ink wash and mineral pigment mobile game icon, centered sacred celadon jade alchemy furnace glowing with warm golden spirit aura, three elegant ink-and-gold flying swords orbiting in a dynamic circle against misty mountain clouds and warm xuan paper sky, rich cinnabar red and antique gold accents, crisp gongbi brushwork, high visual contrast and instant readability at small size, STRICT RULE: NO 3D plastic, NO text, NO Chinese characters, NO letters, NO watermark"
+    },
+    {
+      "rawFile": "raw_share_card.png",
+      "outFile": "share_card.webp",
+      "kind": "share",
+      "targetSize": [600, 480],
+      "size": "4:3",
+      "prompt": "Refined Chinese Song-dynasty ink wash and mineral pigment gouache key art illustration, grand sacred celadon jade alchemy cauldron standing on a cliff terrace surrounded by a formation of glowing golden flying swords and swirling ink-wash thunder clouds, distant misty immortal peaks on warm antique xuan paper sky, dramatic cinnabar red and amber gold spiritual light, masterpiece traditional Chinese painting style, STRICT RULE: NO 3D render, NO text, NO Chinese characters, NO UI, NO watermark"
+    },
+    {
+      "rawFile": "raw_boss_bear.png",
+      "outFile": "boss_bear.png",
+      "kind": "cutout",
+      "targetSize": [224, 224],
+      "size": "1:1",
+      "prompt": "Flat Chinese Song-dynasty gongbi fine-line mineral pigment illustration of a fierce mythical black-furred mountain bear demon general wearing aged bronze shoulder armor, roaring front-facing upper-body token portrait, swirling slate-grey wind clouds around shoulders, crisp dark ink brush outline (#1F1B18), matte mineral gouache texture, strictly isolated on a flat uniform pure chroma-key green (#00FF00) background, NO floor, NO cast shadow, NO 3D plastic, STRICT RULE: NO text, NO Chinese characters, NO watermark"
+    },
+    {
+      "rawFile": "raw_boss_fox.png",
+      "outFile": "boss_fox.png",
+      "kind": "cutout",
+      "targetSize": [224, 224],
+      "size": "1:1",
+      "prompt": "Flat Chinese Song-dynasty gongbi fine-line mineral pigment illustration of a mystical nine-tailed silver-white spirit fox demon lord with cinnabar-red markings and antique gold hair ornament, poised front-facing creature portrait, crisp dark ink brush outline (#1F1B18), matte mineral gouache painting style, strictly isolated on a flat uniform pure chroma-key green (#00FF00) background, NO floor, NO cast shadow, NO 3D render, STRICT RULE: NO text, NO Chinese characters, NO watermark"
+    },
+    {
+      "rawFile": "raw_boss_tortoise.png",
+      "outFile": "boss_tortoise.png",
+      "kind": "cutout",
+      "targetSize": [224, 224],
+      "size": "1:1",
+      "prompt": "Flat Chinese Song-dynasty gongbi fine-line mineral pigment illustration of a colossal ancient Xuanwu armored frost-iron snapping tortoise monster carrying jagged slate rock shell, menacing front-facing creature portrait, muted indigo-blue and aged bronze tones, crisp dark ink brush outline (#1F1B18), matte mineral gouache texture, strictly isolated on a flat uniform pure chroma-key green (#00FF00) background, NO floor, NO cast shadow, NO 3D plastic, STRICT RULE: NO text, NO Chinese characters, NO watermark"
+    },
+    {
+      "rawFile": "raw_boss_tiger.png",
+      "outFile": "boss_tiger.png",
+      "kind": "cutout",
+      "targetSize": [224, 224],
+      "size": "1:1",
+      "prompt": "Flat Chinese Song-dynasty gongbi fine-line mineral pigment illustration of an ancient Shan-Hai-Jing winged Qiongqi fierce white-gold striped demon tiger with bronze horns and dark feathered wings, front-facing creature portrait, crisp dark ink brush outline (#1F1B18), matte mineral gouache painting style, strictly isolated on a flat uniform pure chroma-key green (#00FF00) background, NO floor, NO cast shadow, NO 3D render, STRICT RULE: NO text, NO Chinese characters, NO watermark"
+    },
+    {
+      "rawFile": "raw_boss_demon50.png",
+      "outFile": "boss_demon50.png",
+      "kind": "cutout",
+      "targetSize": [256, 256],
+      "size": "1:1",
+      "prompt": "Flat Chinese Song-dynasty gongbi fine-line mineral pigment illustration of an imposing Crimson Flame Asura Demon Overlord wearing ornate vermilion cinnabar and matte gold war armor, burning amber-red flame halo behind shoulders, symmetrical front-facing boss portrait, crisp traditional ink brush outline (#1F1B18), museum-grade Chinese mythological mineral gouache, strictly isolated on a flat uniform pure chroma-key green (#00FF00) background, NO floor, NO cast shadow, NO 3D plastic, STRICT RULE: NO text, NO Chinese characters, NO watermark"
+    },
+    {
+      "rawFile": "raw_boss_emperor100.png",
+      "outFile": "boss_emperor100.png",
+      "kind": "cutout",
+      "targetSize": [256, 256],
+      "size": "1:1",
+      "prompt": "Flat Chinese Song-dynasty gongbi fine-line mineral pigment illustration of a supreme Nine-Nether Primordial Dragon Demon Emperor with obsidian-black dragon horns, imperial dark-purple and antique gold dragon scale robe, sovereign menacing front-facing boss portrait, crisp traditional ink brush outline (#1F1B18), museum-grade Chinese mythological mineral gouache, strictly isolated on a flat uniform pure chroma-key green (#00FF00) background, NO floor, NO cast shadow, NO 3D plastic, STRICT RULE: NO text, NO Chinese characters, NO watermark"
+    }
+  ]
+}

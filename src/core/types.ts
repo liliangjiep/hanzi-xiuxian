@@ -1,0 +1,216 @@
+/**
+ * 核心数据结构与三模式兼容接口（含五灵相克、暴击/闪避/穿甲与 100 关大小 Boss 体系）
+ */
+
+export type FactionId = 'player' | 'enemy';
+
+export type GameMode = 'defense' | 'daily_seed' | 'pvp_duel' | 'taihuang_num';
+
+export type AppScreen = 'home' | 'battle' | 'talents' | 'codex' | 'achievements';
+
+export type CharKind = 'basic' | 'fusion' | 'wildcard';
+
+/** 五灵相克属性：金 -> 风 -> 雷 -> 冰 -> 火 -> 金（辅为无属性光环/经济） */
+export type ElementType = 'metal' | 'wind' | 'thunder' | 'ice' | 'fire' | 'support';
+
+export type BossSpriteKey =
+  | 'boss_bear'
+  | 'boss_fox'
+  | 'boss_tortoise'
+  | 'boss_tiger'
+  | 'boss_demon50'
+  | 'boss_emperor100';
+
+export type BossRank = 'none' | 'mini' | 'major50' | 'final100';
+
+export interface CharConfig {
+  key: string;
+  hanzi: string;
+  subtitle?: string;
+  kind: CharKind;
+  element: ElementType;
+  roleLabel: string;
+  desc: string;
+  baseAtk: number;
+  atkInterval: number;
+  projectileSpeed: number;
+  critRate: number; // 0..1 暴击率
+  critMult: number; // 暴击伤害倍率 (如 1.8)
+  armorPen: number; // 0..1 护甲穿透率
+  trueStrike: boolean; // 是否必中（无视闪避）
+  colorAccent: string;
+}
+
+export interface FusionRecipe {
+  a: string;
+  b: string;
+  resultKey: string;
+  minTier: number;
+}
+
+export interface IdiomConfig {
+  id: string;
+  name: string;
+  element: ElementType;
+  requiredHanzi: [string, string, string, string];
+  atkScalePercent: number; // 全队总攻百分比（如 420 代表 420%）
+  flatBaseDmg: number; // 基础附加固伤
+  cooldownSec: number;
+  counterTip: string;
+  desc: string;
+  accentColor: string;
+}
+
+/** 棋盘上的单枚玉石字块实例 */
+export interface TileInstance {
+  uid: string;
+  charKey: string;
+  tier: number; // 1..6 (Lv.1 ~ Lv.6)
+  attackCooldown: number;
+  produceTimer: number;
+  mergeAnimTimer: number;
+  blessSpeedBonus: number;
+}
+
+export interface BoardCell {
+  row: number;
+  col: number;
+  unlocked: boolean;
+  isFrontRow: boolean;
+  tile: TileInstance | null;
+}
+
+export interface CellBuffSummary {
+  atkSpeedBonus: number;
+  dmgBonus: number;
+  critRateBonus: number;
+  dropSpiritBonus: number;
+  produceMult: number;
+}
+
+export type EnemyTrait = 'normal' | 'fast' | 'splitter' | 'armored' | 'boss' | 'mini_split';
+
+export interface EnemyUnit {
+  id: string;
+  faction: FactionId;
+  name: string;
+  hanzi: string;
+  element: ElementType;
+  trait: EnemyTrait;
+  bossRank: BossRank;
+  bossSpriteKey?: BossSpriteKey;
+  abilityTag?: string;
+  lane: number;
+  x: number;
+  y: number;
+  hp: number;
+  maxHp: number;
+  speed: number;
+  armor: number;
+  dodgeRate: number; // 0..0.45 闪避率
+  regenPerSec: number; // Boss 回血词条
+  bounty: number;
+  radius: number;
+  slowTimer: number;
+  slowRatio: number;
+  freezeTimer: number;
+  burnTimer: number;
+  burnDps: number;
+  hitFlashTimer: number;
+  knockbackVel: number;
+}
+
+export interface Projectile {
+  id: string;
+  owner: FactionId;
+  targetFaction: FactionId;
+  dir: 1 | -1;
+  element: ElementType;
+  style: 'sword' | 'fire' | 'ice' | 'wind' | 'spirit' | 'zhu_sword' | 'yu_blade' | 'fen_wave';
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  targetEnemyId?: string;
+  damage: number;
+  isCrit: boolean;
+  armorPen: number;
+  trueStrike: boolean;
+  splashRadius: number;
+  pierceLeft: number;
+  knockback: number;
+  slowDuration: number;
+  burnDps: number;
+  bossExtraMult: number;
+  color: string;
+  hitIds: string[];
+}
+
+export interface PathStrategy {
+  id: string;
+  advanceEnemy(enemy: EnemyUnit, dt: number, blockedByWall: boolean): boolean;
+}
+
+export interface MergePreviewResult {
+  canMerge: boolean;
+  resultCharKey?: string;
+  resultTier?: number;
+  label?: string;
+  isFusion?: boolean;
+}
+
+export interface MergeRule {
+  id: string;
+  previewMerge(source: TileInstance, target: TileInstance): MergePreviewResult;
+}
+
+export interface WinConditionResult {
+  ended: boolean;
+  victory: boolean;
+  reason?: string;
+}
+
+export interface WinCondition<TState = unknown> {
+  id: string;
+  evaluate(state: TState): WinConditionResult;
+}
+
+export interface RelicConfig {
+  id: string;
+  name: string;
+  desc: string;
+  rarity: '灵' | '玄' | '仙';
+  instantEffect?: boolean;
+}
+
+export type AdSlotId =
+  | 'RELIC_TAKE_ALL'
+  | 'BLESS_HIGH_TIER'
+  | 'BOSS_SPIRIT_PACK'
+  | 'REVIVE_FURNACE'
+  | 'DOUBLE_CULTIVATION';
+
+export interface BattleSnapshot {
+  version: number;
+  timestamp: number;
+  mode: GameMode;
+  rngState: number;
+  wave: number;
+  endlessUnlockedInRun: boolean;
+  spiritStones: number;
+  drawCount: number;
+  meltProgress: number;
+  brushCount: number;
+  furnaceHp: number;
+  furnaceMaxHp: number;
+  furnaceShield: number;
+  furnaceQi: number;
+  goldenBodyUsed: boolean;
+  activeRelics: string[];
+  cells: Array<{
+    row: number;
+    col: number;
+    unlocked: boolean;
+    tile: TileInstance | null;
+  }>;
+}

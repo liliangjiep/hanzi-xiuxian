@@ -1,0 +1,1466 @@
+import { BALANCE_CONSTANTS, FEATURE_FLAGS } from '../config/featureFlags';
+import { ALL_CHARS_MAP, BASIC_CHARS } from '../data/chars';
+import { getElementCounterResult } from '../data/elements';
+import { getAlmostLitIdioms, getLitIdioms } from '../data/idioms';
+import { TIER_STYLES } from '../data/palette';
+import { RELIC_POOL } from '../data/relics';
+import { applyArmorDamage, getWaveDefinition, WaveEnemyEntry } from '../data/waves';
+import { SoundEngine } from '../audio/SoundEngine';
+import { FurnaceSystem } from './FurnaceSystem';
+import { createTileUid, GridBoard } from './GridBoard';
+import { buildSmartBrushChoices, HanziMergeRule } from './MergeSystem';
+import { SeededRng } from './rng';
+import { SaveSystem } from './SaveSystem';
+import { Telemetry } from './Telemetry';
+import {
+  BattleSnapshot,
+  BoardCell,
+  ElementType,
+  EnemyUnit,
+  GameMode,
+  IdiomConfig,
+  PathStrategy,
+  Projectile,
+  RelicConfig,
+  TileInstance,
+  WinCondition
+} from './types';
+
+export interface VisualEvent {
+  kind:
+    | 'float_text'
+    | 'lightning_chain'
+    | 'explosion'
+    | 'idiom_cast'
+    | 'furnace_nova'
+    | 'merge_burst';
+  x: number;
+  y: number;
+  text?: string;
+  color?: string;
+  radius?: number;
+  points?: Array<{ x: number; y: number }>;
+  idiomName?: string;
+}
+
+export class ThreeLanePathStrategy implements PathStrategy {
+  readonly id = 'three_lane_vertical';
+
+  advanceEnemy(enemy: EnemyUnit, dt: number, blockedByWall: boolean): boolean {
+    if (enemy.freezeTimer > 0) return false;
+    if (enemy.knockbackVel !== 0) {
+      enemy.y = Math.max(0.02, enemy.y - enemy.knockbackVel * dt);
+      enemy.knockbackVel *= Math.pow(0.04, dt);
+      if (Math.abs(enemy.knockbackVel) < 0.01) enemy.knockbackVel = 0;
+    }
+    const slowMult = enemy.slowTimer > 0 ? 1 - enemy.slowRatio : 1;
+    let nextY = enemy.y + enemy.speed * slowMult * dt;
+    if (blockedByWall && nextY > 0.84) {
+      nextY = 0.84;
+    }
+    enemy.y = nextY;
+    return enemy.y >= 0.98;
+  }
+}
+
+/** 百关渡劫胜负判定（100 关击败九幽太古妖皇通关，之后可继续无尽仙劫） */
+export class SurvivalWinCondition implements WinCondition<BattleSession> {
+  readonly id = 'survival_100_waves';
+
+  evaluate(session: BattleSession) {
+    if (session.furnace.hp <= 0) {
+      return { ended: true, victory: false, reason: '丹炉破损，渡劫未成' };
+    }
+    if (
+      session.wave === 100 &&
+      !session.endlessMode &&
+      session.spawnQueue.length === 0 &&
+      session.enemies.length === 0
+    ) {
+      return { ended: true, victory: true, reason: '斩灭百关九幽太古妖皇，百劫飞升成仙！' };
+    }
+    return { ended: false, victory: false };
+  }
+}
+
+let entitySeq = 1;
+
+export class BattleSession {
+  public mode: GameMode = 'defense';
+  public rng: SeededRng = new SeededRng(Date.now());
+  public board = new GridBoard();
+  public furnace = new FurnaceSystem();
+  public mergeRule = new HanziMergeRule();
+  public pathStrategy: PathStrategy = new ThreeLanePathStrategy();
+  public winCondition: WinCondition<BattleSession> = new SurvivalWinCondition();
+
+  public wave = 1;
+  public waveTitle = '第 1 / 100 关';
+  public waveElementHint = '';
+  public isBossWave = false;
+  public endlessMode = false;
+  public speedScale: 1 | 2 = 1;
+  public paused = false;
+
+  public spiritStones = 120;
+  public drawCount = 0;
+  public meltProgress = 0;
+  public brushCount = 1;
+
+  public enemies: EnemyUnit[] = [];
+  public projectiles: Projectile[] = [];
+  public visualEvents: VisualEvent[] = [];
+  public spawnQueue: WaveEnemyEntry[] = [];
+  private spawnTimer = 0.6;
+  private spawnInterval = 1.0;
+  private waveClearDelay = 0;
+
+  // 当前选中的棋盘格子（展示实时面板属性）
+  public inspectedCell: BoardCell | null = null;
+
+  // 四字神通与光墙状态
+  public activeIdioms: IdiomConfig[] = [];
+  public idiomCooldown = 7.5;
+  public idiomCursor = 0;
+  public wallBarrierTimer = 0;
+  public idiomAmpStacks = 0;
+
+  // 弹窗交互状态
+  public pendingRelicChoices: RelicConfig[] | null = null;
+  public activeRelics: string[] = [];
+  public brushTargetCell: BoardCell | null = null;
+  public brushChoices: string[] | null = null;
+  public selectingBrushTarget = false;
+
+  // 结算状态
+  public runEnded = false;
+  public victory = false;
+  public endSummaryText = '';
+  public earnedCultivation = 0;
+  public almostIdiomHint = '';
+  private runStartTime = 0;
+  private deadlockReportedInWave = false;
+
+  constructor(
+    private readonly save: SaveSystem,
+    private readonly sound: SoundEngine,
+    private readonly telemetry: Telemetry
+  ) {}
+
+  startNewRun(mode: GameMode): void {
+    this.mode = mode;
+    const isDaily = mode === 'daily_seed';
+    this.rng = isDaily ? SeededRng.fromDateKey() : new SeededRng(Date.now() ^ 0x9e3779b9);
+
+    const freezeTalents = isDaily && FEATURE_FLAGS.dailySeedFreezeTalents;
+    const julingLv = freezeTalents ? 0 : this.save.data.talents.juling;
+    const huluLv = freezeTalents ? 0 : this.save.data.talents.hulu;
+
+    this.board.reset();
+    this.furnace.reset(100 + huluLv * 15);
+    this.spiritStones = 120 + julingLv * 15;
+    this.drawCount = 0;
+    this.meltProgress = 0;
+    this.brushCount = 1;
+    this.wave = 1;
+    this.endlessMode = false;
+    this.speedScale = 1;
+    this.paused = false;
+    this.inspectedCell = null;
+
+    this.enemies = [];
+    this.projectiles = [];
+    this.visualEvents = [];
+    this.activeRelics = [];
+    this.pendingRelicChoices = null;
+    this.brushTargetCell = null;
+    this.brushChoices = null;
+    this.selectingBrushTarget = false;
+
+    this.idiomCooldown = 8.0;
+    this.idiomCursor = 0;
+    this.wallBarrierTimer = 0;
+    this.idiomAmpStacks = 0;
+
+    this.runEnded = false;
+    this.victory = false;
+    this.earnedCultivation = 0;
+    this.almostIdiomHint = '';
+    this.runStartTime = Date.now();
+    this.save.clearBattleSnapshot();
+
+    this.board.spawnTileAtEmpty('jian', 1, 2);
+    this.board.spawnTileAtEmpty('huo', 1, 7);
+    this.refreshIdioms();
+    this.setupWave(1);
+  }
+
+  getCurrentDrawCost(): number {
+    return Math.min(
+      BALANCE_CONSTANTS.DRAW_COST_MAX,
+      BALANCE_CONSTANTS.DRAW_COST_BASE + BALANCE_CONSTANTS.DRAW_COST_STEP * this.drawCount
+    );
+  }
+
+  getMeltThreshold(): number {
+    return this.activeRelics.includes('relic_melt_master')
+      ? 4
+      : BALANCE_CONSTANTS.MELT_DAO_THRESHOLD;
+  }
+
+  /** 计算指定格字块的实时完整战斗面板（用于棋盘角标与点击详情展示） */
+  getTileLiveStats(cell: BoardCell) {
+    const tile = cell.tile;
+    if (!tile) return null;
+    const cfg = ALL_CHARS_MAP[tile.charKey];
+    if (!cfg) return null;
+
+    const freezeTalents = this.mode === 'daily_seed' && FEATURE_FLAGS.dailySeedFreezeTalents;
+    const jianxinLv = freezeTalents ? 0 : this.save.data.talents.jianxin;
+    const globalAtkBonus =
+      jianxinLv * 0.06 +
+      (freezeTalents ? 0 : this.save.data.unlockedIdioms.length * 0.03) +
+      this.idiomAmpStacks * 0.08;
+
+    const buffs = this.board.getCellBuffs(
+      cell.row,
+      cell.col,
+      this.activeRelics.includes('relic_zhen_master')
+    );
+    const tierStyle = TIER_STYLES[tile.tier];
+
+    const finalAtk = Math.round(
+      cfg.baseAtk * tierStyle.powerMult * (1 + globalAtkBonus + buffs.dmgBonus)
+    );
+
+    let speedMult = 1 + buffs.atkSpeedBonus + tile.blessSpeedBonus;
+    if (
+      this.activeRelics.includes('relic_sword_haste') &&
+      (tile.charKey === 'jian' || tile.charKey === 'fusion_yu' || tile.charKey === 'fusion_zhu')
+    ) {
+      speedMult += 0.3;
+    }
+    const attacksPerSec = cfg.atkInterval > 0 ? +(speedMult / cfg.atkInterval).toFixed(2) : 0;
+
+    let critRate = cfg.critRate + buffs.critRateBonus + jianxinLv * 0.01;
+    if (
+      this.activeRelics.includes('relic_thunder_chain') &&
+      (tile.charKey === 'lei' || tile.charKey === 'fusion_zhu' || tile.charKey === 'fusion_jie')
+    ) {
+      critRate += 0.15;
+    }
+    critRate = Math.min(0.95, critRate);
+
+    const critMult =
+      cfg.critMult +
+      (this.activeRelics.includes('relic_sword_haste') &&
+      (tile.charKey === 'jian' || tile.charKey === 'fusion_yu' || tile.charKey === 'fusion_zhu')
+        ? 0.4
+        : 0);
+
+    return {
+      cfg,
+      tier: tile.tier,
+      tierName: tierStyle.name,
+      finalAtk,
+      attacksPerSec,
+      critRate,
+      critMult,
+      armorPen: cfg.armorPen,
+      trueStrike: cfg.trueStrike,
+      buffs
+    };
+  }
+
+  summonTile(): boolean {
+    if (this.runEnded || this.pendingRelicChoices) return false;
+    const cost = this.getCurrentDrawCost();
+    if (this.spiritStones < cost) return false;
+    const empties = this.board.getUnlockedEmptyCells();
+    if (empties.length === 0) {
+      this.checkBoardDeadlock();
+      return false;
+    }
+
+    this.spiritStones -= cost;
+    this.drawCount += 1;
+
+    const freezeTalents = this.mode === 'daily_seed' && FEATURE_FLAGS.dailySeedFreezeTalents;
+    const zaohuaChance = freezeTalents ? 0 : this.save.data.talents.zaohua * 0.03;
+    const tier = this.rng.next() < zaohuaChance ? 2 : 1;
+    const picked = this.rng.pick(BASIC_CHARS);
+    const idx = this.rng.nextInt(0, empties.length - 1);
+    const cell = this.board.spawnTileAtEmpty(picked.key, tier, idx);
+
+    if (cell) {
+      this.inspectedCell = cell;
+      this.sound.playJadePlace();
+      this.furnace.addQi(this.activeRelics.includes('relic_furnace_nova') ? 5.6 : 4);
+      this.refreshIdioms();
+    }
+    return true;
+  }
+
+  moveOrMergeCell(fromCell: BoardCell, toCell: BoardCell): boolean {
+    if (!fromCell.tile || fromCell === toCell || !toCell.unlocked) return false;
+
+    if (!toCell.tile) {
+      toCell.tile = fromCell.tile;
+      fromCell.tile = null;
+      this.inspectedCell = toCell;
+      this.sound.playJadePlace();
+      return true;
+    }
+
+    const preview = this.mergeRule.previewMerge(fromCell.tile, toCell.tile);
+    if (!preview.canMerge || !preview.resultCharKey || !preview.resultTier) {
+      const tmp = toCell.tile;
+      toCell.tile = fromCell.tile;
+      fromCell.tile = tmp;
+      this.inspectedCell = toCell;
+      this.sound.playJadePlace();
+      return true;
+    }
+
+    toCell.tile = {
+      uid: createTileUid(),
+      charKey: preview.resultCharKey,
+      tier: preview.resultTier,
+      attackCooldown: 0.1,
+      produceTimer: 0,
+      mergeAnimTimer: 0.36,
+      blessSpeedBonus: Math.max(fromCell.tile.blessSpeedBonus, toCell.tile.blessSpeedBonus)
+    };
+    fromCell.tile = null;
+    this.inspectedCell = toCell;
+
+    this.save.unlockChar(preview.resultCharKey);
+    this.sound.playMerge(Boolean(preview.isFusion));
+    this.furnace.addQi(this.activeRelics.includes('relic_furnace_nova') ? 14 : 10);
+
+    const cfg = ALL_CHARS_MAP[preview.resultCharKey];
+    this.visualEvents.push({
+      kind: 'merge_burst',
+      x: (toCell.col + 0.5) / 5,
+      y: (toCell.row + 0.5) / 5,
+      text: preview.isFusion
+        ? `绝世·${cfg?.subtitle ?? cfg?.hanzi} Lv.${preview.resultTier}`
+        : `${cfg?.hanzi} 升至 Lv.${preview.resultTier}`,
+      color: preview.isFusion ? '#C83E37' : '#C98A2B'
+    });
+
+    this.refreshIdioms();
+    return true;
+  }
+
+  meltCellTile(cell: BoardCell): boolean {
+    if (!cell.tile) return false;
+    const tile = cell.tile;
+    const ratio = this.activeRelics.includes('relic_melt_master')
+      ? 1.0
+      : BALANCE_CONSTANTS.MELT_REFUND_RATIO;
+    const baseVal = this.getCurrentDrawCost() * Math.pow(1.65, tile.tier - 1);
+    const refund = Math.max(12, Math.round(baseVal * ratio));
+
+    cell.tile = null;
+    if (this.inspectedCell === cell) this.inspectedCell = null;
+    this.spiritStones += refund;
+    this.meltProgress += 1;
+    this.furnace.addQi(this.activeRelics.includes('relic_furnace_nova') ? 11 : 8);
+    this.sound.playMelt();
+
+    let daoSpawned = false;
+    const threshold = this.getMeltThreshold();
+    if (this.meltProgress >= threshold) {
+      this.meltProgress -= threshold;
+      const spawned = this.board.spawnTileAtEmpty('wildcard_dao', 3, 0);
+      if (spawned) {
+        daoSpawned = true;
+      } else {
+        this.spiritStones += 60;
+      }
+    }
+
+    this.telemetry.track('furnace_melt', {
+      tier: tile.tier,
+      refund,
+      daoSpawned
+    });
+
+    this.refreshIdioms();
+    return true;
+  }
+
+  unlockNextBoardCellBySpirit(): boolean {
+    const next = this.board.getNextLockedCell();
+    if (!next) return false;
+    if (this.spiritStones < BALANCE_CONSTANTS.UNLOCK_CELL_COST) return false;
+    this.spiritStones -= BALANCE_CONSTANTS.UNLOCK_CELL_COST;
+    next.unlocked = true;
+    this.sound.playJadePlace();
+    return true;
+  }
+
+  triggerAutoMergeBasic(): number {
+    const merged = this.board.autoMergeTier1();
+    if (merged > 0) {
+      this.sound.playMerge(false);
+      this.refreshIdioms();
+      this.telemetry.track('auto_merge_basic', { action: 'merge', pairs: merged });
+    }
+    return merged;
+  }
+
+  undoAutoMergeBasic(): boolean {
+    const ok = this.board.undoAutoMerge();
+    if (ok) {
+      this.sound.playClick();
+      this.refreshIdioms();
+      this.telemetry.track('auto_merge_basic', { action: 'undo', pairs: 0 });
+    }
+    return ok;
+  }
+
+  openBrushOnCell(cell: BoardCell): boolean {
+    if (this.brushCount <= 0 || !cell.tile) return false;
+    const cfg = ALL_CHARS_MAP[cell.tile.charKey];
+    if (!cfg || cfg.kind === 'wildcard') return false;
+    this.brushTargetCell = cell;
+    this.brushChoices = buildSmartBrushChoices(cell.tile, this.board.cells, this.rng);
+    this.selectingBrushTarget = false;
+    this.sound.playClick();
+    return true;
+  }
+
+  applyBrushChoice(chosenKey: string): boolean {
+    if (!this.brushTargetCell?.tile || this.brushCount <= 0) return false;
+    this.brushTargetCell.tile.charKey = chosenKey;
+    this.brushTargetCell.tile.mergeAnimTimer = 0.34;
+    this.inspectedCell = this.brushTargetCell;
+    this.brushCount -= 1;
+    this.brushTargetCell = null;
+    this.brushChoices = null;
+    this.sound.playMerge(false);
+    this.refreshIdioms();
+    return true;
+  }
+
+  castFurnaceNova(): boolean {
+    if (this.furnace.qi < 100) return false;
+    this.furnace.qi = 0;
+    this.sound.playUltimateChord();
+
+    const hasNovaRelic = this.activeRelics.includes('relic_furnace_nova');
+    for (const enemy of this.enemies) {
+      enemy.freezeTimer = Math.max(enemy.freezeTimer, 1.8);
+      enemy.knockbackVel = 0.38;
+      if (hasNovaRelic) {
+        enemy.hp -= Math.round(45 + this.wave * 26);
+      }
+    }
+
+    const picked = this.rng.pick(BASIC_CHARS);
+    const spawned = this.board.spawnTileAtEmpty(picked.key, 2, this.rng.nextInt(0, 14));
+    let bonusHint = `喷出 Lv.2【${picked.hanzi}】`;
+    if (!spawned) {
+      this.spiritStones += 45;
+      this.meltProgress += 1;
+      bonusHint = '阵满化灵 +45灵石 · 熔炉+1';
+    }
+
+    this.visualEvents.push({
+      kind: 'furnace_nova',
+      x: 0.5,
+      y: 0.92,
+      text: `丹气震天 · ${bonusHint}`,
+      color: '#C98A2B'
+    });
+    this.refreshIdioms();
+    return true;
+  }
+
+  chooseRelic(relic: RelicConfig): void {
+    if (!this.activeRelics.includes(relic.id)) {
+      this.activeRelics.push(relic.id);
+    }
+    if (relic.id === 'relic_upgrade_lowest') {
+      this.upgradeLowestTiles(2);
+      this.brushCount += 1;
+    } else if (relic.id === 'relic_ju_wealth') {
+      this.spiritStones += 120;
+    }
+    this.pendingRelicChoices = null;
+    this.sound.playMerge(true);
+    this.refreshIdioms();
+  }
+
+  private upgradeLowestTiles(count: number): void {
+    const candidates = this.board.cells
+      .filter((c) => c.tile && c.tile.tier < 6)
+      .sort((a, b) => a.tile!.tier - b.tile!.tier);
+    for (let i = 0; i < Math.min(count, candidates.length); i++) {
+      candidates[i].tile!.tier += 1;
+      candidates[i].tile!.mergeAnimTimer = 0.35;
+    }
+  }
+
+  refreshIdioms(): void {
+    const lit = getLitIdioms(this.board.cells);
+    this.activeIdioms = lit.slice(0, BALANCE_CONSTANTS.IDIOM_MAX_ACTIVE);
+    for (const idm of lit) {
+      this.save.unlockIdiom(idm.id);
+    }
+  }
+
+  /** 获取当前场上存活的主 Boss（用于在演武场顶部显示威压专属血条与属性弱点） */
+  getActiveBoss(): EnemyUnit | undefined {
+    return this.enemies.find((e) => e.trait === 'boss');
+  }
+
+  setupWave(waveNum: number): void {
+    this.wave = waveNum;
+    this.deadlockReportedInWave = false;
+    const def = getWaveDefinition(waveNum);
+    this.waveTitle = def.title;
+    this.waveElementHint = def.waveElementHint;
+    this.isBossWave = def.isBossWave;
+    this.spawnInterval = def.spawnInterval;
+    this.spawnTimer = 0.5;
+    this.spawnQueue = [];
+
+    // Boss 放在队列中段压轴登场，前面小妖铺垫
+    const minions: WaveEnemyEntry[] = [];
+    const bosses: WaveEnemyEntry[] = [];
+    for (const g of def.groups) {
+      for (let i = 0; i < g.count; i++) {
+        if (g.trait === 'boss') bosses.push({ ...g });
+        else minions.push({ ...g });
+      }
+    }
+    const shuffledMinions = this.rng.shuffle(minions);
+    const half = Math.floor(shuffledMinions.length * 0.45);
+    this.spawnQueue = [
+      ...shuffledMinions.slice(0, half),
+      ...bosses,
+      ...shuffledMinions.slice(half)
+    ];
+  }
+
+  update(rawDt: number): void {
+    if (this.runEnded || this.paused || this.pendingRelicChoices || this.brushChoices) return;
+
+    const dt = Math.min(0.05, rawDt) * this.speedScale;
+    this.furnace.update(dt);
+    if (this.wallBarrierTimer > 0) {
+      this.wallBarrierTimer = Math.max(0, this.wallBarrierTimer - dt);
+    }
+
+    if (this.spawnQueue.length > 0) {
+      this.spawnTimer -= dt;
+      if (this.spawnTimer <= 0) {
+        this.spawnTimer = this.spawnInterval;
+        const entry = this.spawnQueue.shift()!;
+        const lane = entry.trait === 'boss' ? 1 : this.rng.nextInt(0, 2);
+        const laneX =
+          entry.trait === 'boss'
+            ? 0.5
+            : 0.2 + lane * 0.3 + (this.rng.next() - 0.5) * 0.08;
+        this.enemies.push({
+          id: `e_${entitySeq++}`,
+          faction: 'enemy',
+          name: entry.name,
+          hanzi: entry.hanzi,
+          element: entry.element,
+          trait: entry.trait,
+          bossRank: entry.bossRank,
+          bossSpriteKey: entry.bossSpriteKey,
+          abilityTag: entry.abilityTag,
+          lane,
+          x: Math.max(0.1, Math.min(0.9, laneX)),
+          y: 0.06,
+          hp: entry.baseHp,
+          maxHp: entry.baseHp,
+          speed: entry.speed,
+          armor: entry.armor,
+          dodgeRate: entry.dodgeRate,
+          regenPerSec: entry.regenPerSec,
+          bounty: entry.bounty,
+          radius: entry.radius,
+          slowTimer: 0,
+          slowRatio: 0,
+          freezeTimer: 0,
+          burnTimer: 0,
+          burnDps: 0,
+          hitFlashTimer: 0,
+          knockbackVel: 0
+        });
+      }
+    }
+
+    this.updateBoardTiles(dt);
+
+    if (this.activeIdioms.length > 0 && this.enemies.length > 0) {
+      this.idiomCooldown -= dt;
+      if (this.idiomCooldown <= 0) {
+        this.idiomCooldown = BALANCE_CONSTANTS.IDIOM_GLOBAL_CD;
+        const idiom = this.activeIdioms[this.idiomCursor % this.activeIdioms.length];
+        this.idiomCursor += 1;
+        this.castIdiomUltimate(idiom);
+      }
+    }
+
+    this.updateProjectiles(dt);
+    this.updateEnemies(dt);
+
+    const winRes = this.winCondition.evaluate(this);
+    if (winRes.ended) {
+      this.finishRun(winRes.victory, winRes.reason ?? '');
+      return;
+    }
+
+    if (this.spawnQueue.length === 0 && this.enemies.length === 0) {
+      this.waveClearDelay += dt;
+      if (this.waveClearDelay >= 0.65) {
+        this.waveClearDelay = 0;
+        this.onWaveCleared();
+      }
+    }
+  }
+
+  private updateBoardTiles(dt: number): void {
+    const hasJuRelic = this.activeRelics.includes('relic_ju_wealth');
+
+    const juTiles = this.board.cells
+      .filter((c) => c.tile && (c.tile.charKey === 'ju' || c.tile.charKey === 'fusion_xian'))
+      .sort((a, b) => b.tile!.tier - a.tile!.tier);
+
+    for (const cell of this.board.cells) {
+      const tile = cell.tile;
+      if (!tile) continue;
+
+      if (tile.mergeAnimTimer > 0) {
+        tile.mergeAnimTimer = Math.max(0, tile.mergeAnimTimer - dt);
+      }
+
+      const stats = this.getTileLiveStats(cell);
+      if (!stats) continue;
+      const { cfg, finalAtk, critRate, critMult, armorPen, trueStrike, buffs } = stats;
+      const tierStyle = TIER_STYLES[tile.tier];
+
+      // 【聚】与【仙】自动产灵石
+      if (tile.charKey === 'ju' || tile.charKey === 'fusion_xian') {
+        const juRank = juTiles.indexOf(cell);
+        const softCapMult = juRank >= BALANCE_CONSTANTS.MAX_ACTIVE_JU ? 0.5 : 1.0;
+        const interval = hasJuRelic ? 3.0 / 1.35 : 3.0;
+        tile.produceTimer += dt;
+        if (tile.produceTimer >= interval) {
+          tile.produceTimer -= interval;
+          const amount = Math.max(
+            1,
+            Math.round(tierStyle.juProducePer3s * buffs.produceMult * softCapMult)
+          );
+          this.spiritStones += amount;
+          this.visualEvents.push({
+            kind: 'float_text',
+            x: (cell.col + 0.5) / 5,
+            y: 1.05 + cell.row * 0.08,
+            text: `+${amount}灵`,
+            color: '#D97706'
+          });
+        }
+      }
+
+      if (cfg.atkInterval <= 0) continue;
+
+      // 前排【盾】与【炼】供盾反伤
+      if (tile.charKey === 'dun' || tile.charKey === 'fusion_lian') {
+        if (!cell.isFrontRow) continue;
+        tile.attackCooldown -= dt * (1 + buffs.atkSpeedBonus);
+        if (tile.attackCooldown <= 0) {
+          tile.attackCooldown = cfg.atkInterval;
+          const shieldAmt = (tile.charKey === 'fusion_lian' ? 22 : 12) * tierStyle.powerMult;
+          this.furnace.addShield(shieldAmt);
+          if (tile.charKey === 'fusion_lian') {
+            for (const e of this.enemies) {
+              if (e.y > 0.58) {
+                e.burnTimer = 3.0;
+                e.burnDps = finalAtk * 0.5;
+              }
+            }
+          }
+        }
+        continue;
+      }
+
+      if (this.enemies.length === 0) continue;
+
+      let speedMult = 1 + buffs.atkSpeedBonus + tile.blessSpeedBonus;
+      if (
+        this.activeRelics.includes('relic_sword_haste') &&
+        (tile.charKey === 'jian' || tile.charKey === 'fusion_yu' || tile.charKey === 'fusion_zhu')
+      ) {
+        speedMult += 0.3;
+      }
+
+      tile.attackCooldown -= dt * speedMult;
+      if (tile.attackCooldown <= 0) {
+        tile.attackCooldown = cfg.atkInterval;
+        this.fireTileAttack(cell, tile, finalAtk, critRate, critMult, armorPen, trueStrike);
+      }
+    }
+  }
+
+  private fireTileAttack(
+    cell: BoardCell,
+    tile: TileInstance,
+    atk: number,
+    critRate: number,
+    critMult: number,
+    armorPen: number,
+    trueStrike: boolean
+  ): void {
+    if (this.enemies.length === 0) return;
+
+    const cfg = ALL_CHARS_MAP[tile.charKey]!;
+    const frontTarget = [...this.enemies].sort((a, b) => b.y - a.y)[0];
+    const startX = 0.12 + (cell.col / 4) * 0.76;
+    const startY = 0.98;
+
+    // 瞬发雷系与玄冰天劫（必中）
+    if (tile.charKey === 'lei' || tile.charKey === 'fusion_jie') {
+      const hasChainRelic = this.activeRelics.includes('relic_thunder_chain');
+      const maxJumps = (tile.charKey === 'fusion_jie' ? 4 : 3) + (hasChainRelic ? 2 : 0);
+      const sorted = [...this.enemies].sort((a, b) => b.y - a.y).slice(0, maxJumps);
+      const pts: Array<{ x: number; y: number }> = [{ x: startX, y: startY }];
+      let curDmg = atk;
+
+      for (const e of sorted) {
+        pts.push({ x: e.x, y: e.y });
+        const isCrit = this.rng.next() < critRate;
+        this.damageEnemy(
+          e,
+          isCrit ? curDmg * critMult : curDmg,
+          cfg.element,
+          isCrit,
+          armorPen,
+          true,
+          cell
+        );
+        if (tile.charKey === 'fusion_jie') {
+          e.freezeTimer = Math.max(e.freezeTimer, 1.5);
+        }
+        curDmg *= 0.85;
+      }
+      this.visualEvents.push({
+        kind: 'lightning_chain',
+        x: frontTarget.x,
+        y: frontTarget.y,
+        color: tile.charKey === 'fusion_jie' ? '#2F6FD0' : '#7C3AED',
+        points: pts
+      });
+      return;
+    }
+
+    // 【御】字齐射 3 把收割飞剑
+    if (tile.charKey === 'fusion_yu') {
+      const lowHpTargets = [...this.enemies].sort((a, b) => a.hp - b.hp);
+      for (let i = 0; i < 3; i++) {
+        const tgt = lowHpTargets[i % lowHpTargets.length];
+        const isCrit = this.rng.next() < critRate;
+        this.spawnProjectile(
+          startX + (i - 1) * 0.03,
+          startY,
+          tgt,
+          cfg.element,
+          'yu_blade',
+          isCrit ? atk * critMult : atk,
+          isCrit,
+          armorPen,
+          trueStrike,
+          0,
+          1,
+          0,
+          0,
+          0,
+          1,
+          '#2F9E77'
+        );
+      }
+      return;
+    }
+
+    const hasFireRelic = this.activeRelics.includes('relic_fire_blast');
+    const isCrit = this.rng.next() < critRate;
+    const hitDmg = isCrit ? atk * critMult : atk;
+
+    if (tile.charKey === 'jian' || tile.charKey === 'wildcard_dao') {
+      this.spawnProjectile(
+        startX,
+        startY,
+        frontTarget,
+        cfg.element,
+        'sword',
+        hitDmg,
+        isCrit,
+        armorPen,
+        trueStrike,
+        0,
+        1,
+        0,
+        0,
+        0,
+        1,
+        '#1F1B18'
+      );
+    } else if (tile.charKey === 'fusion_zhu') {
+      this.spawnProjectile(
+        startX,
+        startY,
+        frontTarget,
+        cfg.element,
+        'zhu_sword',
+        hitDmg,
+        isCrit,
+        armorPen,
+        true,
+        0.11,
+        2,
+        0,
+        0,
+        0,
+        1.5,
+        '#7C3AED'
+      );
+    } else if (tile.charKey === 'huo') {
+      const splash = 0.14 * (hasFireRelic ? 1.35 : 1);
+      const burn = atk * 0.32 * (hasFireRelic ? 2 : 1);
+      this.spawnProjectile(
+        startX,
+        startY,
+        frontTarget,
+        cfg.element,
+        'fire',
+        hitDmg,
+        isCrit,
+        armorPen,
+        trueStrike,
+        splash,
+        1,
+        0,
+        0,
+        burn,
+        1,
+        '#C83E37'
+      );
+    } else if (tile.charKey === 'fusion_fen') {
+      const splash = 0.22 * (hasFireRelic ? 1.35 : 1);
+      const burn = atk * 0.48 * (hasFireRelic ? 2 : 1);
+      this.spawnProjectile(
+        startX,
+        startY,
+        frontTarget,
+        cfg.element,
+        'fen_wave',
+        hitDmg,
+        isCrit,
+        armorPen,
+        trueStrike,
+        splash,
+        3,
+        0.22,
+        0,
+        burn,
+        1,
+        '#C83E37'
+      );
+    } else if (tile.charKey === 'bing') {
+      this.spawnProjectile(
+        startX,
+        startY,
+        frontTarget,
+        cfg.element,
+        'ice',
+        hitDmg,
+        isCrit,
+        armorPen,
+        trueStrike,
+        0.08,
+        1,
+        0,
+        2.5,
+        0,
+        1,
+        '#2F6FD0'
+      );
+    } else if (tile.charKey === 'feng') {
+      this.spawnProjectile(
+        startX,
+        startY,
+        frontTarget,
+        cfg.element,
+        'wind',
+        hitDmg,
+        isCrit,
+        armorPen,
+        trueStrike,
+        0,
+        3,
+        0.12,
+        0,
+        0,
+        1,
+        '#2F9E77'
+      );
+    } else {
+      this.spawnProjectile(
+        startX,
+        startY,
+        frontTarget,
+        cfg.element,
+        'spirit',
+        hitDmg,
+        isCrit,
+        armorPen,
+        trueStrike,
+        0,
+        1,
+        0,
+        0,
+        0,
+        1,
+        '#D97706'
+      );
+    }
+  }
+
+  private spawnProjectile(
+    sx: number,
+    sy: number,
+    target: EnemyUnit,
+    element: ElementType,
+    style: Projectile['style'],
+    damage: number,
+    isCrit: boolean,
+    armorPen: number,
+    trueStrike: boolean,
+    splashRadius: number,
+    pierceLeft: number,
+    knockback: number,
+    slowDuration: number,
+    burnDps: number,
+    bossExtraMult: number,
+    color: string
+  ): void {
+    const dx = target.x - sx;
+    const dy = target.y - sy;
+    const len = Math.hypot(dx, dy) || 0.001;
+    const speedNorm = style === 'yu_blade' || style === 'zhu_sword' ? 1.55 : 1.22;
+
+    this.projectiles.push({
+      id: `p_${entitySeq++}`,
+      owner: 'player',
+      targetFaction: 'enemy',
+      dir: -1,
+      element,
+      style,
+      x: sx,
+      y: sy,
+      vx: (dx / len) * speedNorm,
+      vy: (dy / len) * speedNorm,
+      targetEnemyId: target.id,
+      damage,
+      isCrit,
+      armorPen,
+      trueStrike,
+      splashRadius,
+      pierceLeft,
+      knockback,
+      slowDuration,
+      burnDps,
+      bossExtraMult,
+      color,
+      hitIds: []
+    });
+  }
+
+  private updateProjectiles(dt: number): void {
+    for (let i = this.projectiles.length - 1; i >= 0; i--) {
+      const p = this.projectiles[i];
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+
+      if (p.x < -0.1 || p.x > 1.1 || p.y < -0.12 || p.y > 1.15) {
+        this.projectiles.splice(i, 1);
+        continue;
+      }
+
+      for (const e of this.enemies) {
+        if (p.hitIds.includes(e.id)) continue;
+        const dist = Math.hypot(e.x - p.x, e.y - p.y);
+        if (dist <= 0.065 + e.radius * 0.0016) {
+          p.hitIds.push(e.id);
+          const bossMult = e.trait === 'boss' ? p.bossExtraMult : 1;
+          const hitLanded = this.damageEnemy(
+            e,
+            p.damage * bossMult,
+            p.element,
+            p.isCrit,
+            p.armorPen,
+            p.trueStrike
+          );
+
+          if (hitLanded) {
+            if (p.slowDuration > 0) {
+              e.slowTimer = Math.max(e.slowTimer, p.slowDuration);
+              e.slowRatio = 0.4;
+            }
+            if (p.burnDps > 0) {
+              e.burnTimer = 3.0;
+              e.burnDps = Math.max(e.burnDps, p.burnDps);
+            }
+            if (p.knockback > 0) {
+              e.knockbackVel = Math.max(
+                e.knockbackVel,
+                e.trait === 'boss' ? p.knockback * 0.3 : p.knockback
+              );
+            }
+
+            if (p.splashRadius > 0) {
+              this.visualEvents.push({
+                kind: 'explosion',
+                x: e.x,
+                y: e.y,
+                radius: p.splashRadius,
+                color: p.color
+              });
+              for (const other of this.enemies) {
+                if (other.id === e.id) continue;
+                if (Math.hypot(other.x - e.x, other.y - e.y) <= p.splashRadius) {
+                  this.damageEnemy(
+                    other,
+                    p.damage * 0.65,
+                    p.element,
+                    false,
+                    p.armorPen,
+                    p.trueStrike
+                  );
+                  if (p.burnDps > 0) {
+                    other.burnTimer = 3.0;
+                    other.burnDps = Math.max(other.burnDps, p.burnDps * 0.7);
+                  }
+                }
+              }
+            }
+          }
+
+          p.pierceLeft -= 1;
+          if (p.pierceLeft <= 0) {
+            this.projectiles.splice(i, 1);
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  /**
+   * 完整伤害结算：闪避判定 -> 五灵相克(+50%/-25%) -> 冻结易伤 -> 穿甲减伤 -> 飘字反馈
+   * 返回是否命中（未闪避）
+   */
+  private damageEnemy(
+    e: EnemyUnit,
+    rawDmg: number,
+    atkElem: ElementType,
+    isCrit: boolean,
+    armorPen: number,
+    trueStrike: boolean,
+    sourceCell?: BoardCell
+  ): boolean {
+    // 1. 闪避判定（冻结期无法闪避；雷系等必中攻击无视闪避）
+    if (!trueStrike && e.freezeTimer <= 0 && e.dodgeRate > 0) {
+      if (this.rng.next() < e.dodgeRate) {
+        this.visualEvents.push({
+          kind: 'float_text',
+          x: e.x + (this.rng.next() - 0.5) * 0.04,
+          y: e.y - 0.03,
+          text: '闪避!',
+          color: '#2F9E77'
+        });
+        return false;
+      }
+    }
+
+    // 2. 五行属性克制计算
+    const counterRes = getElementCounterResult(atkElem, e.element);
+    let mult = counterRes.mult;
+
+    // 3. 异常状态易伤
+    if (e.freezeTimer > 0) mult += 0.4;
+    if (
+      (e.slowTimer > 0 || e.freezeTimer > 0) &&
+      this.activeRelics.includes('relic_ice_shatter')
+    ) {
+      mult += 0.28;
+    }
+
+    // 4. 穿甲与护甲减伤计算
+    const extraPen = counterRes.relation === 'counter' ? 0.2 : 0;
+    const finalDmg = Math.max(
+      1,
+      Math.round(applyArmorDamage(rawDmg * mult, e.armor, armorPen + extraPen))
+    );
+    e.hp -= finalDmg;
+    e.hitFlashTimer = 0.07;
+
+    // 5. 高辨识度战斗飘字（暴击 / 克制 / 抵抗）
+    if (counterRes.relation === 'counter' && isCrit) {
+      this.visualEvents.push({
+        kind: 'float_text',
+        x: e.x,
+        y: e.y - 0.038,
+        text: `克制暴击! ${finalDmg}`,
+        color: '#C83E37'
+      });
+    } else if (counterRes.relation === 'counter') {
+      this.visualEvents.push({
+        kind: 'float_text',
+        x: e.x,
+        y: e.y - 0.032,
+        text: `克制 +50% (${finalDmg})`,
+        color: '#D97706'
+      });
+    } else if (isCrit) {
+      this.visualEvents.push({
+        kind: 'float_text',
+        x: e.x,
+        y: e.y - 0.032,
+        text: `暴击 ${finalDmg}`,
+        color: '#C83E37'
+      });
+    } else if (counterRes.relation === 'resisted' && this.rng.next() < 0.45) {
+      this.visualEvents.push({
+        kind: 'float_text',
+        x: e.x,
+        y: e.y - 0.028,
+        text: `抵抗 ${finalDmg}`,
+        color: '#5C6B7A'
+      });
+    } else if (finalDmg >= 60) {
+      this.visualEvents.push({
+        kind: 'float_text',
+        x: e.x,
+        y: e.y - 0.028,
+        text: `${finalDmg}`,
+        color: '#1F1B18'
+      });
+    }
+
+    if (e.hp <= 0 && sourceCell) {
+      const buffs = this.board.getCellBuffs(
+        sourceCell.row,
+        sourceCell.col,
+        this.activeRelics.includes('relic_zhen_master')
+      );
+      if (buffs.dropSpiritBonus > 0) {
+        this.spiritStones += Math.max(1, Math.round(e.bounty * buffs.dropSpiritBonus));
+      }
+    }
+
+    return true;
+  }
+
+  private updateEnemies(dt: number): void {
+    const blockedByWall = this.wallBarrierTimer > 0;
+
+    for (let i = this.enemies.length - 1; i >= 0; i--) {
+      const e = this.enemies[i];
+      if (e.hitFlashTimer > 0) e.hitFlashTimer = Math.max(0, e.hitFlashTimer - dt);
+      if (e.slowTimer > 0) e.slowTimer = Math.max(0, e.slowTimer - dt);
+      if (e.freezeTimer > 0) e.freezeTimer = Math.max(0, e.freezeTimer - dt);
+
+      // Boss 业火/妖气回血词条（处于冻结期完全封禁回血，减速/灼烧时回血减半！）
+      if (e.regenPerSec > 0 && e.hp > 0 && e.hp < e.maxHp && e.freezeTimer <= 0) {
+        const suppress = e.slowTimer > 0 || e.burnTimer > 0 ? 0.35 : 1.0;
+        e.hp = Math.min(e.maxHp, e.hp + e.regenPerSec * suppress * dt);
+      }
+
+      if (e.burnTimer > 0) {
+        e.burnTimer -= dt;
+        e.hp -= e.burnDps * dt;
+      }
+
+      if (e.hp <= 0) {
+        this.onEnemyKilled(e);
+        this.enemies.splice(i, 1);
+        continue;
+      }
+
+      const reachedFurnace = this.pathStrategy.advanceEnemy(e, dt, blockedByWall);
+      if (reachedFurnace) {
+        const frontShieldTiles = this.board.cells.filter(
+          (c) =>
+            c.isFrontRow &&
+            c.tile &&
+            (c.tile.charKey === 'dun' || c.tile.charKey === 'fusion_lian')
+        );
+        if (frontShieldTiles.length > 0 && e.trait !== 'boss') {
+          e.hp -= 30 * frontShieldTiles.length;
+        }
+
+        const furnaceDmg =
+          e.bossRank === 'final100'
+            ? 65
+            : e.bossRank === 'major50'
+              ? 52
+              : e.trait === 'boss'
+                ? 36
+                : 12;
+        const status = this.furnace.takeDamage(furnaceDmg);
+        this.enemies.splice(i, 1);
+
+        if (status === 'golden_body') {
+          this.sound.playUltimateChord();
+          for (const rem of this.enemies) {
+            rem.knockbackVel = 0.45;
+            rem.freezeTimer = 1.5;
+          }
+          this.visualEvents.push({
+            kind: 'furnace_nova',
+            x: 0.5,
+            y: 0.92,
+            text: '护炉金身显圣 · 回血30%',
+            color: '#C83E37'
+          });
+        } else if (status === 'dead') {
+          this.finishRun(false, '妖潮破阵，护宗丹炉受损');
+          return;
+        }
+      }
+    }
+  }
+
+  private onEnemyKilled(e: EnemyUnit): void {
+    this.spiritStones += e.bounty;
+    this.furnace.addQi(e.trait === 'boss' ? 40 : 2.2);
+
+    if (e.trait === 'boss') {
+      this.brushCount += e.bossRank === 'major50' || e.bossRank === 'final100' ? 2 : 1;
+      if (e.bossRank === 'major50') {
+        // 斩杀 50 关大 Boss 额外直赠 1 枚万能【道】字！
+        const cell = this.board.spawnTileAtEmpty('wildcard_dao', 4, 0);
+        if (!cell) this.spiritStones += 120;
+        this.visualEvents.push({
+          kind: 'furnace_nova',
+          x: 0.5,
+          y: 0.45,
+          text: '斩灭五十关赤焰魔尊 · 赐【道】字 + 灵笔×2！',
+          color: '#C83E37'
+        });
+      }
+    }
+
+    if (e.trait === 'splitter') {
+      for (const offset of [-0.045, 0.045]) {
+        this.enemies.push({
+          id: `e_${entitySeq++}`,
+          faction: 'enemy',
+          name: '子妖',
+          hanzi: '小',
+          element: e.element,
+          trait: 'mini_split',
+          bossRank: 'none',
+          lane: e.lane,
+          x: Math.max(0.08, Math.min(0.92, e.x + offset)),
+          y: Math.max(0.04, e.y - 0.03),
+          hp: Math.max(8, Math.round(e.maxHp * 0.34)),
+          maxHp: Math.max(8, Math.round(e.maxHp * 0.34)),
+          speed: e.speed * 1.18,
+          armor: 0,
+          dodgeRate: 0.05,
+          regenPerSec: 0,
+          bounty: 2,
+          radius: 12,
+          slowTimer: 0,
+          slowRatio: 0,
+          freezeTimer: 0,
+          burnTimer: 0,
+          burnDps: 0,
+          hitFlashTimer: 0,
+          knockbackVel: 0
+        });
+      }
+    }
+  }
+
+  /** 释放四字神通全屏水墨大招（带明确倍率、波次固伤与五灵相克！） */
+  private castIdiomUltimate(idiom: IdiomConfig): void {
+    this.sound.playUltimateChord();
+    if (this.activeRelics.includes('relic_idiom_amp') && this.idiomAmpStacks < 8) {
+      this.idiomAmpStacks += 1;
+    }
+
+    let totalBoardAtk = 30;
+    for (const c of this.board.cells) {
+      const st = this.getTileLiveStats(c);
+      if (st) totalBoardAtk += st.finalAtk;
+    }
+
+    const baseUltDmg =
+      totalBoardAtk * (idiom.atkScalePercent / 100) + idiom.flatBaseDmg * this.wave;
+
+    if (idiom.id === 'tong_qiang_tie_bi') {
+      this.furnace.healByMaxRatio(0.2);
+      this.wallBarrierTimer = 6.0;
+    } else if (idiom.id === 'dian_shi_cheng_jin') {
+      this.spiritStones += 220;
+      this.upgradeLowestTiles(2);
+    }
+
+    for (const e of this.enemies) {
+      if (idiom.id === 'bing_huo_liang_chong') {
+        e.freezeTimer = Math.max(e.freezeTimer, 2.2);
+      }
+      const bossMod = e.trait === 'boss' ? BALANCE_CONSTANTS.IDIOM_BOSS_DMG_MULT : 1.0;
+      this.damageEnemy(e, baseUltDmg * bossMod, idiom.element, true, 0.35, true);
+    }
+
+    this.visualEvents.push({
+      kind: 'idiom_cast',
+      x: 0.5,
+      y: 0.45,
+      idiomName: idiom.name,
+      color: idiom.accentColor
+    });
+
+    this.telemetry.track('idiom_trigger', { idiom: idiom.id, wave: this.wave });
+  }
+
+  private onWaveCleared(): void {
+    const clearedWave = this.wave;
+
+    if ([5, 10, 15, 20, 25].includes(clearedWave)) {
+      this.board.unlockNextCells(2);
+    }
+
+    if (clearedWave % 5 === 0) {
+      this.brushCount += 1;
+      const available = RELIC_POOL.filter(
+        (r) => r.instantEffect || !this.activeRelics.includes(r.id)
+      );
+      this.pendingRelicChoices = this.rng.shuffle(available).slice(0, 3);
+    }
+
+    this.setupWave(clearedWave + 1);
+  }
+
+  enterEndlessAfterVictory(): void {
+    this.runEnded = false;
+    this.endlessMode = true;
+    this.setupWave(101);
+  }
+
+  private checkBoardDeadlock(): void {
+    if (this.deadlockReportedInWave) return;
+    if (this.board.getUnlockedEmptyCells().length > 0) return;
+
+    let anyMerge = false;
+    for (let i = 0; i < this.board.cells.length; i++) {
+      const a = this.board.cells[i];
+      if (!a.tile) continue;
+      for (let j = i + 1; j < this.board.cells.length; j++) {
+        const b = this.board.cells[j];
+        if (!b.tile) continue;
+        if (this.mergeRule.previewMerge(a.tile, b.tile).canMerge) {
+          anyMerge = true;
+          break;
+        }
+      }
+      if (anyMerge) break;
+    }
+
+    if (!anyMerge) {
+      this.deadlockReportedInWave = true;
+      this.telemetry.track('board_deadlock', { wave: this.wave });
+    }
+  }
+
+  private finishRun(victory: boolean, reason: string): void {
+    this.runEnded = true;
+    this.victory = victory;
+    this.endSummaryText = reason;
+    const isDaily = this.mode === 'daily_seed';
+    this.earnedCultivation = this.save.recordRunEnd(this.wave, isDaily);
+
+    const almost = getAlmostLitIdioms(this.board.cells);
+    if (almost.length > 0) {
+      this.almostIdiomHint = `差一枚【${almost[0].missingHanzi}】即可觉醒神通「${almost[0].idiom.name}」！`;
+    } else {
+      this.almostIdiomHint = '';
+    }
+
+    this.save.clearBattleSnapshot();
+    this.telemetry.track('run_end', {
+      mode: this.mode,
+      wave: this.wave,
+      victory,
+      durationSec: Math.round((Date.now() - this.runStartTime) / 1000),
+      spiritLeft: this.spiritStones
+    });
+  }
+
+  exportSnapshot(): BattleSnapshot {
+    return {
+      version: 2,
+      timestamp: Date.now(),
+      mode: this.mode,
+      rngState: this.rng.getState(),
+      wave: this.wave,
+      endlessUnlockedInRun: this.endlessMode,
+      spiritStones: this.spiritStones,
+      drawCount: this.drawCount,
+      meltProgress: this.meltProgress,
+      brushCount: this.brushCount,
+      furnaceHp: this.furnace.hp,
+      furnaceMaxHp: this.furnace.maxHp,
+      furnaceShield: this.furnace.shield,
+      furnaceQi: this.furnace.qi,
+      goldenBodyUsed: !this.furnace.goldenBodyAvailable,
+      activeRelics: [...this.activeRelics],
+      cells: this.board.cells.map((c) => ({
+        row: c.row,
+        col: c.col,
+        unlocked: c.unlocked,
+        tile: c.tile ? { ...c.tile } : null
+      }))
+    };
+  }
+
+  restoreSnapshot(snap: BattleSnapshot): void {
+    this.mode = snap.mode;
+    this.rng.setState(snap.rngState);
+    this.endlessMode = snap.endlessUnlockedInRun;
+    this.spiritStones = snap.spiritStones;
+    this.drawCount = snap.drawCount;
+    this.meltProgress = snap.meltProgress;
+    this.brushCount = snap.brushCount;
+    this.furnace.maxHp = snap.furnaceMaxHp;
+    this.furnace.hp = snap.furnaceHp;
+    this.furnace.shield = snap.furnaceShield;
+    this.furnace.qi = snap.furnaceQi;
+    this.furnace.goldenBodyAvailable = !snap.goldenBodyUsed;
+    this.activeRelics = [...snap.activeRelics];
+
+    this.board.reset();
+    for (const savedCell of snap.cells) {
+      const cell = this.board.getCell(savedCell.row, savedCell.col);
+      if (cell) {
+        cell.unlocked = savedCell.unlocked;
+        cell.tile = savedCell.tile ? { ...savedCell.tile } : null;
+      }
+    }
+    this.runEnded = false;
+    this.runStartTime = Date.now();
+    this.refreshIdioms();
+    this.setupWave(snap.wave);
+  }
+}

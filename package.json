@@ -1,0 +1,20 @@
+{
+  "name": "hanzi-xiuxian",
+  "version": "1.0.0",
+  "private": true,
+  "description": "汉字修仙：护炉成仙 - 高定宋代国风水墨肉鸽合成塔防",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --port 5188",
+    "build": "tsc --noEmit && vite build",
+    "build:wx": "tsc --noEmit && node tools/build-wechat.mjs",
+    "preview": "vite preview --port 5189",
+    "gen:assets": "node tools/toapi-assets/generate-assets.mjs && python tools/toapi-assets/process-sprite.py",
+    "subset:font": "python tools/subset-font.py"
+  },
+  "devDependencies": {
+    "esbuild": "^0.24.2",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.3"
+  }
+}
