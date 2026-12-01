@@ -24,6 +24,8 @@ export interface IPlatformAdapter {
   onShow(cb: () => void): void;
   /** #09 纯内容分享（微信拉起好友转发卡片/战报图，H5 自动导出战报 PNG） */
   shareContent(payload: SharePayload): Promise<boolean>;
+  /** 同步最高无尽层数与境界至微信开放数据域云托管 */
+  reportCloudRank?(endlessWave: number, realmIndex: number, dailyWave: number): void;
   /** V2 流量主激励视频底层接口 */
   showRewardedVideoAd(adUnitId: string): Promise<boolean>;
 }

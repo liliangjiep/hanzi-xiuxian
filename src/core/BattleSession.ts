@@ -4,6 +4,7 @@ import { getElementCounterResult } from '../data/elements';
 import { getAlmostLitIdioms, getLitIdioms } from '../data/idioms';
 import { TIER_STYLES } from '../data/palette';
 import { RELIC_POOL } from '../data/relics';
+import { getRealmStage } from '../data/talents';
 import { applyArmorDamage, getWaveDefinition, WaveEnemyEntry } from '../data/waves';
 import { SoundEngine } from '../audio/SoundEngine';
 import { FurnaceSystem } from './FurnaceSystem';
@@ -63,21 +64,22 @@ export class ThreeLanePathStrategy implements PathStrategy {
   }
 }
 
-/** 百关渡劫胜负判定（100 关击败九幽太古妖皇通关，之后可继续无尽仙劫） */
+/** 胜负判定：万劫无尽榜不封顶直至兵解；主线凡界 300 关破界飞升后亦可继续仙界 1500+ 关 */
 export class SurvivalWinCondition implements WinCondition<BattleSession> {
-  readonly id = 'survival_100_waves';
+  readonly id = 'survival_long_progression';
 
   evaluate(session: BattleSession) {
-    if (session.furnace.hp <= 0) {
-      return { ended: true, victory: false, reason: '丹炉破损，渡劫未成' };
+    if (session.furnace.hp <= 0 && !session.pendingRevivePrompt) {
+      return { ended: true, victory: false, reason: '丹炉破损，兵解归山结算修为' };
     }
     if (
-      session.wave === 100 &&
+      session.mode === 'defense' &&
+      session.wave === 300 &&
       !session.endlessMode &&
       session.spawnQueue.length === 0 &&
       session.enemies.length === 0
     ) {
-      return { ended: true, victory: true, reason: '斩灭百关九幽太古妖皇，百劫飞升成仙！' };
+      return { ended: true, victory: true, reason: '破开三百重凡尘天劫，白日飞升仙界！' };
     }
     return { ended: false, victory: false };
   }
@@ -95,7 +97,7 @@ export class BattleSession {
   public winCondition: WinCondition<BattleSession> = new SurvivalWinCondition();
 
   public wave = 1;
-  public waveTitle = '第 1 / 100 关';
+  public waveTitle = '凡界天劫 · 第 1 关';
   public waveElementHint = '';
   public isBossWave = false;
   public endlessMode = false;
@@ -115,19 +117,19 @@ export class BattleSession {
   private spawnInterval = 1.0;
   private waveClearDelay = 0;
 
-  // 当前选中的棋盘格子（展示实时面板属性）
   public inspectedCell: BoardCell | null = null;
 
-  // 四字神通与光墙状态
   public activeIdioms: IdiomConfig[] = [];
   public idiomCooldown = 7.5;
   public idiomCursor = 0;
   public wallBarrierTimer = 0;
   public idiomAmpStacks = 0;
 
-  // 弹窗与新手引导状态 (0=无引导, 1=聚灵唤字, 2=同字升阶, 3=五行跨字融宝, 4=熔炉神通克制总结)
+  // 弹窗、新手引导与【转发/激励助阵复活】状态
   public tutorialStep: 0 | 1 | 2 | 3 | 4 = 0;
   public pendingRelicChoices: RelicConfig[] | null = null;
+  public pendingRevivePrompt = false;
+  public reviveUsed = false;
   public activeRelics: string[] = [];
   public brushTargetCell: BoardCell | null = null;
   public brushChoices: string[] | null = null;
@@ -148,23 +150,37 @@ export class BattleSession {
     private readonly telemetry: Telemetry
   ) {}
 
-  startNewRun(mode: GameMode, forceTutorial = false): void {
+  private isTalentsFrozen(): boolean {
+    return this.mode === 'daily_seed' && FEATURE_FLAGS.dailySeedFreezeTalents;
+  }
+
+  startNewRun(mode: GameMode, forceTutorial = false, startWave = 1): void {
     this.mode = mode;
     const isDaily = mode === 'daily_seed';
     this.rng = isDaily ? SeededRng.fromDateKey() : new SeededRng(Date.now() ^ 0x9e3779b9);
 
-    const freezeTalents = isDaily && FEATURE_FLAGS.dailySeedFreezeTalents;
-    const julingLv = freezeTalents ? 0 : this.save.data.talents.juling;
-    const huluLv = freezeTalents ? 0 : this.save.data.talents.hulu;
+    const freeze = this.isTalentsFrozen();
+    const tal = this.save.data.talents;
+    const realm = freeze ? getRealmStage(0) : getRealmStage(this.save.data.realmIndex);
+
+    const julingLv = freeze ? 0 : tal.juling;
+    const huluLv = freeze ? 0 : tal.hulu;
+    const danhuoLv = freeze ? 0 : tal.danhuo;
+    const signBonusBrushes = freeze ? 0 : this.save.consumeBonusBrushForRun();
 
     this.board.reset();
-    this.furnace.reset(100 + huluLv * 15);
-    this.spiritStones = 120 + julingLv * 15;
+    this.furnace.reset(100 + huluLv * 18 + realm.hpBonusFlat);
+
+    const safeStartWave = isDaily ? 1 : Math.max(1, startWave);
+    // 若通过章节传送阵从高关起跳，自动补发章节护山灵石并解封对应棋盘格！
+    const chapterBonusSpirit = safeStartWave > 1 ? (safeStartWave - 1) * 16 : 0;
+    this.spiritStones = 120 + julingLv * 12 + chapterBonusSpirit;
     this.drawCount = 0;
     this.meltProgress = 0;
-    this.brushCount = 1;
-    this.wave = 1;
-    this.endlessMode = false;
+    this.brushCount = 1 + Math.floor(danhuoLv / 10) + signBonusBrushes;
+
+    this.wave = safeStartWave;
+    this.endlessMode = mode === 'endless_tower';
     this.speedScale = 1;
     this.paused = false;
     this.inspectedCell = null;
@@ -174,6 +190,8 @@ export class BattleSession {
     this.visualEvents = [];
     this.activeRelics = [];
     this.pendingRelicChoices = null;
+    this.pendingRevivePrompt = false;
+    this.reviveUsed = false;
     this.brushTargetCell = null;
     this.brushChoices = null;
     this.selectingBrushTarget = false;
@@ -191,7 +209,8 @@ export class BattleSession {
     this.save.clearBattleSnapshot();
 
     const shouldStartTutorial =
-      forceTutorial || (mode === 'defense' && !this.save.data.tutorialCompleted);
+      forceTutorial ||
+      (mode === 'defense' && safeStartWave === 1 && !this.save.data.tutorialCompleted);
 
     if (shouldStartTutorial) {
       this.tutorialStep = 1;
@@ -210,12 +229,21 @@ export class BattleSession {
       }
     } else {
       this.tutorialStep = 0;
-      this.board.spawnTileAtEmpty('jian', 1, 2);
-      this.board.spawnTileAtEmpty('huo', 1, 7);
+      if (safeStartWave > 1) {
+        const autoUnlocks = Math.min(10, Math.floor((safeStartWave - 1) / 5) * 2);
+        this.board.unlockNextCells(autoUnlocks);
+        const startTier = Math.min(5, 1 + Math.floor(safeStartWave / 15));
+        this.board.spawnTileAtEmpty('fusion_zhu', Math.max(2, startTier), 2);
+        this.board.spawnTileAtEmpty('huo', startTier, 4);
+        this.board.spawnTileAtEmpty('ju', startTier, 6);
+      } else {
+        this.board.spawnTileAtEmpty('jian', 1, 2);
+        this.board.spawnTileAtEmpty('huo', 1, 7);
+      }
     }
 
     this.refreshIdioms();
-    this.setupWave(1);
+    this.setupWave(safeStartWave);
   }
 
   completeTutorial(giveReward = true): void {
@@ -235,13 +263,54 @@ export class BattleSession {
     this.sound.playUltimateChord();
   }
 
+  /** 执行【传书道友助阵 · 逆天续命】复活：清场震退 + 回血 60% 最大生命 + 送万能【道】字 */
+  executeRevive(): void {
+    if (!this.pendingRevivePrompt || this.reviveUsed) return;
+    this.pendingRevivePrompt = false;
+    this.reviveUsed = true;
+    this.furnace.hp = Math.max(1, Math.round(this.furnace.maxHp * 0.6));
+    this.furnace.invulnTimer = 3.0;
+    this.sound.playUltimateChord();
+
+    // 清空防线近身小妖，Boss 强力震退冰封
+    for (let i = this.enemies.length - 1; i >= 0; i--) {
+      const e = this.enemies[i];
+      if (e.trait !== 'boss' && e.y > 0.45) {
+        this.enemies.splice(i, 1);
+      } else {
+        e.knockbackVel = 0.55;
+        e.freezeTimer = 2.5;
+      }
+    }
+
+    const spawned = this.board.spawnTileAtEmpty('wildcard_dao', 3, 0);
+    if (!spawned) {
+      this.spiritStones += 100;
+    }
+
+    this.visualEvents.push({
+      kind: 'furnace_nova',
+      x: 0.5,
+      y: 0.88,
+      text: '道友传书助阵 · 丹炉回血60% + 赐【道】字！',
+      color: '#C83E37'
+    });
+    this.refreshIdioms();
+  }
+
+  /** 放弃复活，坦然兵解进入结算拿修为 */
+  declineReviveAndFinish(): void {
+    this.pendingRevivePrompt = false;
+    this.furnace.hp = 0;
+    this.finishRun(false, '妖潮破阵，兵解归宗结算修为');
+  }
+
   private checkTutorialProgressAfterMerge(): void {
     if (this.tutorialStep === 2) {
       const hasLv2Jian = this.board.cells.some(
         (c) => c.tile && c.tile.charKey === 'jian' && c.tile.tier >= 2
       );
       if (hasLv2Jian) {
-        // 赐下一枚 Lv.2 雷，引导玩家亲手体验跨字融合成绝世【诛·诛仙雷剑】
         const prefCell = this.board.getCell(2, 3);
         let spawned: BoardCell | null = null;
         if (prefCell && prefCell.unlocked && !prefCell.tile) {
@@ -292,18 +361,25 @@ export class BattleSession {
       : BALANCE_CONSTANTS.MELT_DAO_THRESHOLD;
   }
 
-  /** 计算指定格字块的实时完整战斗面板（用于棋盘角标与点击详情展示） */
+  /** 计算指定格字块的实时完整战斗面板（叠加 18 重境界威压 + 10 项道基加成） */
   getTileLiveStats(cell: BoardCell) {
     const tile = cell.tile;
     if (!tile) return null;
     const cfg = ALL_CHARS_MAP[tile.charKey];
     if (!cfg) return null;
 
-    const freezeTalents = this.mode === 'daily_seed' && FEATURE_FLAGS.dailySeedFreezeTalents;
-    const jianxinLv = freezeTalents ? 0 : this.save.data.talents.jianxin;
+    const freeze = this.isTalentsFrozen();
+    const tal = this.save.data.talents;
+    const realm = freeze ? getRealmStage(0) : getRealmStage(this.save.data.realmIndex);
+
+    const jianxinLv = freeze ? 0 : tal.jianxin;
+    const tiangangLv = freeze ? 0 : tal.tiangang;
+    const pomoLv = freeze ? 0 : tal.pomo;
+
     const globalAtkBonus =
-      jianxinLv * 0.06 +
-      (freezeTalents ? 0 : this.save.data.unlockedIdioms.length * 0.03) +
+      realm.atkBonusRatio +
+      jianxinLv * 0.05 +
+      (freeze ? 0 : this.save.data.unlockedIdioms.length * 0.03) +
       this.idiomAmpStacks * 0.08;
 
     const buffs = this.board.getCellBuffs(
@@ -326,7 +402,7 @@ export class BattleSession {
     }
     const attacksPerSec = cfg.atkInterval > 0 ? +(speedMult / cfg.atkInterval).toFixed(2) : 0;
 
-    let critRate = cfg.critRate + buffs.critRateBonus + jianxinLv * 0.01;
+    let critRate = cfg.critRate + buffs.critRateBonus + tiangangLv * 0.008;
     if (
       this.activeRelics.includes('relic_thunder_chain') &&
       (tile.charKey === 'lei' || tile.charKey === 'fusion_zhu' || tile.charKey === 'fusion_jie')
@@ -337,10 +413,13 @@ export class BattleSession {
 
     const critMult =
       cfg.critMult +
+      tiangangLv * 0.02 +
       (this.activeRelics.includes('relic_sword_haste') &&
       (tile.charKey === 'jian' || tile.charKey === 'fusion_yu' || tile.charKey === 'fusion_zhu')
         ? 0.4
         : 0);
+
+    const armorPen = Math.min(0.85, cfg.armorPen + pomoLv * 0.01);
 
     return {
       cfg,
@@ -350,14 +429,20 @@ export class BattleSession {
       attacksPerSec,
       critRate,
       critMult,
-      armorPen: cfg.armorPen,
+      armorPen,
       trueStrike: cfg.trueStrike,
       buffs
     };
   }
 
+  private getQiGainMult(): number {
+    const zhoutianLv = this.isTalentsFrozen() ? 0 : this.save.data.talents.zhoutian;
+    const relicMult = this.activeRelics.includes('relic_furnace_nova') ? 1.4 : 1.0;
+    return (1 + zhoutianLv * 0.03) * relicMult;
+  }
+
   summonTile(): boolean {
-    if (this.runEnded || this.pendingRelicChoices) return false;
+    if (this.runEnded || this.pendingRelicChoices || this.pendingRevivePrompt) return false;
     const cost = this.getCurrentDrawCost();
     if (this.spiritStones < cost) return false;
     const empties = this.board.getUnlockedEmptyCells();
@@ -371,7 +456,6 @@ export class BattleSession {
 
     let cell: BoardCell | null = null;
     if (this.tutorialStep === 1) {
-      // 新手引导第 1 步：固定在 (2,3) 唤出 Lv.1 剑，方便第 2 步直拖合成
       const targetCell = this.board.getCell(2, 3);
       if (targetCell && targetCell.unlocked && !targetCell.tile) {
         targetCell.tile = {
@@ -389,8 +473,7 @@ export class BattleSession {
       }
       this.tutorialStep = 2;
     } else {
-      const freezeTalents = this.mode === 'daily_seed' && FEATURE_FLAGS.dailySeedFreezeTalents;
-      const zaohuaChance = freezeTalents ? 0 : this.save.data.talents.zaohua * 0.03;
+      const zaohuaChance = this.isTalentsFrozen() ? 0 : this.save.data.talents.zaohua * 0.015;
       const tier = this.rng.next() < zaohuaChance ? 2 : 1;
       const picked = this.rng.pick(BASIC_CHARS);
       const idx = this.rng.nextInt(0, empties.length - 1);
@@ -400,7 +483,7 @@ export class BattleSession {
     if (cell) {
       this.inspectedCell = cell;
       this.sound.playJadePlace();
-      this.furnace.addQi(this.activeRelics.includes('relic_furnace_nova') ? 5.6 : 4);
+      this.furnace.addQi(4 * this.getQiGainMult());
       this.refreshIdioms();
     }
     return true;
@@ -441,7 +524,7 @@ export class BattleSession {
 
     this.save.unlockChar(preview.resultCharKey);
     this.sound.playMerge(Boolean(preview.isFusion));
-    this.furnace.addQi(this.activeRelics.includes('relic_furnace_nova') ? 14 : 10);
+    this.furnace.addQi(10 * this.getQiGainMult());
 
     const cfg = ALL_CHARS_MAP[preview.resultCharKey];
     this.visualEvents.push({
@@ -462,9 +545,10 @@ export class BattleSession {
   meltCellTile(cell: BoardCell): boolean {
     if (!cell.tile) return false;
     const tile = cell.tile;
+    const danhuoBonus = this.isTalentsFrozen() ? 0 : this.save.data.talents.danhuo * 0.01;
     const ratio = this.activeRelics.includes('relic_melt_master')
-      ? 1.0
-      : BALANCE_CONSTANTS.MELT_REFUND_RATIO;
+      ? 1.0 + danhuoBonus
+      : Math.min(1.15, BALANCE_CONSTANTS.MELT_REFUND_RATIO + danhuoBonus);
     const baseVal = this.getCurrentDrawCost() * Math.pow(1.65, tile.tier - 1);
     const refund = Math.max(12, Math.round(baseVal * ratio));
 
@@ -472,7 +556,7 @@ export class BattleSession {
     if (this.inspectedCell === cell) this.inspectedCell = null;
     this.spiritStones += refund;
     this.meltProgress += 1;
-    this.furnace.addQi(this.activeRelics.includes('relic_furnace_nova') ? 11 : 8);
+    this.furnace.addQi(8 * this.getQiGainMult());
     this.sound.playMelt();
 
     let daoSpawned = false;
@@ -494,7 +578,6 @@ export class BattleSession {
     });
 
     this.refreshIdioms();
-    this.checkTutorialProgressAfterMerge();
     return true;
   }
 
@@ -550,7 +633,6 @@ export class BattleSession {
     this.brushChoices = null;
     this.sound.playMerge(false);
     this.refreshIdioms();
-    this.checkTutorialProgressAfterMerge();
     return true;
   }
 
@@ -585,7 +667,6 @@ export class BattleSession {
       color: '#C98A2B'
     });
     this.refreshIdioms();
-    this.checkTutorialProgressAfterMerge();
     return true;
   }
 
@@ -622,7 +703,6 @@ export class BattleSession {
     }
   }
 
-  /** 获取当前场上存活的主 Boss（用于在演武场顶部显示威压专属血条与属性弱点） */
   getActiveBoss(): EnemyUnit | undefined {
     return this.enemies.find((e) => e.trait === 'boss');
   }
@@ -631,14 +711,16 @@ export class BattleSession {
     this.wave = waveNum;
     this.deadlockReportedInWave = false;
     const def = getWaveDefinition(waveNum);
-    this.waveTitle = def.title;
+    this.waveTitle =
+      this.mode === 'endless_tower'
+        ? `万劫无尽榜 · 第 ${waveNum} 层`
+        : def.title;
     this.waveElementHint = def.waveElementHint;
     this.isBossWave = def.isBossWave;
     this.spawnInterval = def.spawnInterval;
     this.spawnTimer = 0.5;
     this.spawnQueue = [];
 
-    // Boss 放在队列中段压轴登场，前面小妖铺垫
     const minions: WaveEnemyEntry[] = [];
     const bosses: WaveEnemyEntry[] = [];
     for (const g of def.groups) {
@@ -657,7 +739,15 @@ export class BattleSession {
   }
 
   update(rawDt: number): void {
-    if (this.runEnded || this.paused || this.pendingRelicChoices || this.brushChoices) return;
+    if (
+      this.runEnded ||
+      this.paused ||
+      this.pendingRelicChoices ||
+      this.brushChoices ||
+      this.pendingRevivePrompt
+    ) {
+      return;
+    }
 
     const dt = Math.min(0.05, rawDt) * this.speedScale;
     this.furnace.update(dt);
@@ -720,7 +810,6 @@ export class BattleSession {
     }
 
     this.updateProjectiles(dt);
-    // 新手教程期间妖兽定身缓行且停留在安全线外，让玩家零压力学习合成与融合
     const enemyDt = this.tutorialStep > 0 ? dt * 0.12 : dt;
     this.updateEnemies(enemyDt);
     if (this.tutorialStep > 0) {
@@ -764,7 +853,6 @@ export class BattleSession {
       const { cfg, finalAtk, critRate, critMult, armorPen, trueStrike, buffs } = stats;
       const tierStyle = TIER_STYLES[tile.tier];
 
-      // 【聚】与【仙】自动产灵石
       if (tile.charKey === 'ju' || tile.charKey === 'fusion_xian') {
         const juRank = juTiles.indexOf(cell);
         const softCapMult = juRank >= BALANCE_CONSTANTS.MAX_ACTIVE_JU ? 0.5 : 1.0;
@@ -789,7 +877,6 @@ export class BattleSession {
 
       if (cfg.atkInterval <= 0) continue;
 
-      // 前排【盾】与【炼】供盾反伤
       if (tile.charKey === 'dun' || tile.charKey === 'fusion_lian') {
         if (!cell.isFrontRow) continue;
         tile.attackCooldown -= dt * (1 + buffs.atkSpeedBonus);
@@ -843,7 +930,6 @@ export class BattleSession {
     const startX = 0.12 + (cell.col / 4) * 0.76;
     const startY = 0.98;
 
-    // 瞬发雷系与玄冰天劫（必中）
     if (tile.charKey === 'lei' || tile.charKey === 'fusion_jie') {
       const hasChainRelic = this.activeRelics.includes('relic_thunder_chain');
       const maxJumps = (tile.charKey === 'fusion_jie' ? 4 : 3) + (hasChainRelic ? 2 : 0);
@@ -878,7 +964,6 @@ export class BattleSession {
       return;
     }
 
-    // 【御】字齐射 3 把收割飞剑
     if (tile.charKey === 'fusion_yu') {
       const lowHpTargets = [...this.enemies].sort((a, b) => a.hp - b.hp);
       for (let i = 0; i < 3; i++) {
@@ -1180,10 +1265,6 @@ export class BattleSession {
     }
   }
 
-  /**
-   * 完整伤害结算：闪避判定 -> 五灵相克(+50%/-25%) -> 冻结易伤 -> 穿甲减伤 -> 飘字反馈
-   * 返回是否命中（未闪避）
-   */
   private damageEnemy(
     e: EnemyUnit,
     rawDmg: number,
@@ -1193,7 +1274,6 @@ export class BattleSession {
     trueStrike: boolean,
     sourceCell?: BoardCell
   ): boolean {
-    // 1. 闪避判定（冻结期无法闪避；雷系等必中攻击无视闪避）
     if (!trueStrike && e.freezeTimer <= 0 && e.dodgeRate > 0) {
       if (this.rng.next() < e.dodgeRate) {
         this.visualEvents.push({
@@ -1207,11 +1287,10 @@ export class BattleSession {
       }
     }
 
-    // 2. 五行属性克制计算
+    const pomoCounterBonus = this.isTalentsFrozen() ? 0 : this.save.data.talents.pomo * 0.015;
     const counterRes = getElementCounterResult(atkElem, e.element);
-    let mult = counterRes.mult;
+    let mult = counterRes.relation === 'counter' ? counterRes.mult + pomoCounterBonus : counterRes.mult;
 
-    // 3. 异常状态易伤
     if (e.freezeTimer > 0) mult += 0.4;
     if (
       (e.slowTimer > 0 || e.freezeTimer > 0) &&
@@ -1220,7 +1299,6 @@ export class BattleSession {
       mult += 0.28;
     }
 
-    // 4. 穿甲与护甲减伤计算
     const extraPen = counterRes.relation === 'counter' ? 0.2 : 0;
     const finalDmg = Math.max(
       1,
@@ -1229,7 +1307,6 @@ export class BattleSession {
     e.hp -= finalDmg;
     e.hitFlashTimer = 0.07;
 
-    // 5. 高辨识度战斗飘字（暴击 / 克制 / 抵抗）
     if (counterRes.relation === 'counter' && isCrit) {
       this.visualEvents.push({
         kind: 'float_text',
@@ -1243,7 +1320,7 @@ export class BattleSession {
         kind: 'float_text',
         x: e.x,
         y: e.y - 0.032,
-        text: `克制 +50% (${finalDmg})`,
+        text: `克制! ${finalDmg}`,
         color: '#D97706'
       });
     } else if (isCrit) {
@@ -1295,7 +1372,6 @@ export class BattleSession {
       if (e.slowTimer > 0) e.slowTimer = Math.max(0, e.slowTimer - dt);
       if (e.freezeTimer > 0) e.freezeTimer = Math.max(0, e.freezeTimer - dt);
 
-      // Boss 业火/妖气回血词条（处于冻结期完全封禁回血，减速/灼烧时回血减半！）
       if (e.regenPerSec > 0 && e.hp > 0 && e.hp < e.maxHp && e.freezeTimer <= 0) {
         const suppress = e.slowTimer > 0 || e.burnTimer > 0 ? 0.35 : 1.0;
         e.hp = Math.min(e.maxHp, e.hp + e.regenPerSec * suppress * dt);
@@ -1349,6 +1425,11 @@ export class BattleSession {
             color: '#C83E37'
           });
         } else if (status === 'dead') {
+          if (!this.reviveUsed) {
+            // 触发【传书道友助阵 · 逆天复活】询问弹窗！
+            this.pendingRevivePrompt = true;
+            return;
+          }
           this.finishRun(false, '妖潮破阵，护宗丹炉受损');
           return;
         }
@@ -1358,19 +1439,18 @@ export class BattleSession {
 
   private onEnemyKilled(e: EnemyUnit): void {
     this.spiritStones += e.bounty;
-    this.furnace.addQi(e.trait === 'boss' ? 40 : 2.2);
+    this.furnace.addQi((e.trait === 'boss' ? 40 : 2.2) * this.getQiGainMult());
 
     if (e.trait === 'boss') {
       this.brushCount += e.bossRank === 'major50' || e.bossRank === 'final100' ? 2 : 1;
-      if (e.bossRank === 'major50') {
-        // 斩杀 50 关大 Boss 额外直赠 1 枚万能【道】字！
+      if (e.bossRank === 'major50' || e.bossRank === 'final100') {
         const cell = this.board.spawnTileAtEmpty('wildcard_dao', 4, 0);
         if (!cell) this.spiritStones += 120;
         this.visualEvents.push({
           kind: 'furnace_nova',
           x: 0.5,
           y: 0.45,
-          text: '斩灭五十关赤焰魔尊 · 赐【道】字 + 灵笔×2！',
+          text: `斩灭大天劫Boss · 赐【道】字 + 灵笔×2！`,
           color: '#C83E37'
         });
       }
@@ -1409,7 +1489,6 @@ export class BattleSession {
     }
   }
 
-  /** 释放四字神通全屏水墨大招（带明确倍率、波次固伤与五灵相克！） */
   private castIdiomUltimate(idiom: IdiomConfig): void {
     this.sound.playUltimateChord();
     if (this.activeRelics.includes('relic_idiom_amp') && this.idiomAmpStacks < 8) {
@@ -1422,8 +1501,10 @@ export class BattleSession {
       if (st) totalBoardAtk += st.finalAtk;
     }
 
+    const yanchuBonus = this.isTalentsFrozen() ? 0 : this.save.data.talents.yanchu * 0.08;
     const baseUltDmg =
-      totalBoardAtk * (idiom.atkScalePercent / 100) + idiom.flatBaseDmg * this.wave;
+      (totalBoardAtk * (idiom.atkScalePercent / 100) + idiom.flatBaseDmg * this.wave) *
+      (1 + yanchuBonus);
 
     if (idiom.id === 'tong_qiang_tie_bi') {
       this.furnace.healByMaxRatio(0.2);
@@ -1455,6 +1536,12 @@ export class BattleSession {
   private onWaveCleared(): void {
     const clearedWave = this.wave;
 
+    // 周天聚气道基：每过一关为丹炉自动回血
+    const zhoutianLv = this.isTalentsFrozen() ? 0 : this.save.data.talents.zhoutian;
+    if (zhoutianLv > 0) {
+      this.furnace.hp = Math.min(this.furnace.maxHp, this.furnace.hp + zhoutianLv * 2);
+    }
+
     if ([5, 10, 15, 20, 25].includes(clearedWave)) {
       this.board.unlockNextCells(2);
     }
@@ -1473,7 +1560,7 @@ export class BattleSession {
   enterEndlessAfterVictory(): void {
     this.runEnded = false;
     this.endlessMode = true;
-    this.setupWave(101);
+    this.setupWave(this.wave + 1);
   }
 
   private checkBoardDeadlock(): void {
@@ -1505,8 +1592,7 @@ export class BattleSession {
     this.runEnded = true;
     this.victory = victory;
     this.endSummaryText = reason;
-    const isDaily = this.mode === 'daily_seed';
-    this.earnedCultivation = this.save.recordRunEnd(this.wave, isDaily);
+    this.earnedCultivation = this.save.recordRunEnd(this.wave, this.mode);
 
     const almost = getAlmostLitIdioms(this.board.cells);
     if (almost.length > 0) {
@@ -1576,6 +1662,7 @@ export class BattleSession {
       }
     }
     this.runEnded = false;
+    this.pendingRevivePrompt = false;
     this.runStartTime = Date.now();
     this.refreshIdioms();
     this.setupWave(snap.wave);

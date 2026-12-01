@@ -14,8 +14,15 @@ import {
 } from '../data/chars';
 import { ELEMENT_META, getWeaknessHint } from '../data/elements';
 import { IDIOMS } from '../data/idioms';
+import { buildLeaderboard, LeaderboardTab } from '../data/leaderboard';
 import { PALETTE, TIER_STYLES } from '../data/palette';
-import { getRealmByBestWave, REALM_TITLES, SECT_TALENTS } from '../data/talents';
+import {
+  getRealmStage,
+  REALM_STAGES,
+  SECT_TALENTS,
+  SEVEN_DAY_REWARDS,
+  TalentCategory
+} from '../data/talents';
 import { AdManager } from '../platform/AdManager';
 import { IPlatformAdapter } from '../platform/IPlatformAdapter';
 import { AssetLoader } from './AssetLoader';
@@ -33,6 +40,7 @@ interface HitButton {
 }
 
 type CodexTab = 'fusion' | 'idiom' | 'basic' | 'counter_boss';
+type RealmEraTab = 'mortal' | 'immortal';
 
 export class GameAppRenderer {
   public screen: AppScreen = 'home';
@@ -41,8 +49,12 @@ export class GameAppRenderer {
   private toastText = '';
   private toastTimer = 0;
 
-  // 图鉴/属性速查当前激活的分页
+  // 各二级页面分页状态
   private codexTab: CodexTab = 'fusion';
+  private talentTab: TalentCategory = 'root';
+  private realmEraTab: RealmEraTab = 'mortal';
+  private rankTab: LeaderboardTab = 'endless';
+  private useChapterSkip = true;
 
   // 布局缓存（战斗页）
   private arenaRect = { x: 0, y: 0, w: 375, h: 200 };
@@ -60,7 +72,6 @@ export class GameAppRenderer {
   private hoverCell: BoardCell | null = null;
   private hoverMelt = false;
 
-  // 战斗内全数值属性速查弹窗
   private inBattleGuideOpen = false;
 
   private readonly tileCache: TileCache;
@@ -81,7 +92,7 @@ export class GameAppRenderer {
 
     const loginBonus = this.save.claimDailyLoginBonusIfEligible();
     if (loginBonus > 0) {
-      this.showToast(`今日入山修道 · 获赠 ${loginBonus} 修为`);
+      this.showToast(`今日入山修道 · 获赠 ${loginBonus} 修为（右上可领七日仙缘礼）`);
     }
   }
 
@@ -123,17 +134,21 @@ export class GameAppRenderer {
     } else if (this.screen === 'codex') {
       this.renderCodexScreen(ctx, w, h, false);
     } else if (this.screen === 'achievements') {
-      this.renderAchievementsScreen(ctx, w, h);
+      this.renderRealmBreakthroughScreen(ctx, w, h);
+    } else if (this.screen === 'signin') {
+      this.renderSignInScreen(ctx, w, h);
+    } else if (this.screen === 'leaderboard') {
+      this.renderLeaderboardScreen(ctx, w, h);
     }
 
     if (this.toastTimer > 0 && this.toastText) {
       const alpha = Math.min(1, this.toastTimer * 2.5);
       ctx.save();
       ctx.globalAlpha = alpha;
-      const tw = Math.min(w - 36, Math.max(210, this.toastText.length * 14 + 32));
+      const tw = Math.min(w - 32, Math.max(210, this.toastText.length * 13.5 + 32));
       const tx = (w - tw) / 2;
       const ty =
-        this.screen === 'home' ? h * 0.495 : Math.max(58, this.furnaceCenter.y - 68);
+        this.screen === 'home' ? h * 0.485 : Math.max(58, this.furnaceCenter.y - 68);
       drawRoundedRect(ctx, tx, ty, tw, 28, 14);
       ctx.fillStyle = 'rgba(31, 27, 24, 0.92)';
       ctx.fill();
@@ -152,45 +167,89 @@ export class GameAppRenderer {
     ctx.restore();
   }
 
-  // ==================== 1. 宋代宣纸水墨主页 ====================
+  // ==================== 1. 宋代宣纸水墨宗门主页 ====================
   private renderHomeScreen(ctx: CanvasRenderingContext2D, w: number, h: number): void {
     this.drawFullBackground(ctx, 'bg_home', w, h);
 
-    const realm = getRealmByBestWave(this.save.data.bestWave);
-    const topY = Math.max(14, h * 0.022);
+    const realm = getRealmStage(this.save.data.realmIndex);
+    const btCheck = this.save.canBreakthroughNextRealm();
+    const canBreakNow = btCheck.hasNext && btCheck.waveMet && btCheck.cultivationMet;
+    const topY = Math.max(12, h * 0.02);
 
-    drawRoundedRect(ctx, 16, topY, 206, 40, 20);
-    ctx.fillStyle = 'rgba(243, 237, 226, 0.88)';
+    // 左上：境界尊号玉牒（点击直达 18 重境界突破页）
+    const realmBoxW = Math.min(212, w - 134);
+    drawRoundedRect(ctx, 14, topY, realmBoxW, 40, 20);
+    ctx.fillStyle = 'rgba(243, 237, 226, 0.9)';
+    ctx.fill();
+    ctx.strokeStyle = canBreakNow ? PALETTE.cinnabar : PALETTE.boardLine;
+    ctx.lineWidth = canBreakNow ? 1.8 : 1.2;
+    ctx.stroke();
+
+    drawRoundedRect(ctx, 20, topY + 6, 44, 28, 12);
+    ctx.fillStyle = PALETTE.cinnabar;
+    ctx.fill();
+    ctx.font = `bold 12px ${SERIF_FONT}`;
+    ctx.fillStyle = '#FAF6EE';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(realm.badge, 42, topY + 20);
+
+    ctx.textAlign = 'left';
+    ctx.font = `bold 12px ${SERIF_FONT}`;
+    ctx.fillStyle = PALETTE.inkChar;
+    ctx.fillText(realm.title, 70, topY + 14, realmBoxW - 78);
+    ctx.font = `bold 11px sans-serif`;
+    ctx.fillStyle = canBreakNow ? PALETTE.cinnabar : PALETTE.gold;
+    ctx.fillText(
+      canBreakNow ? `修为 ${this.save.data.cultivation} · 可渡劫!` : `修为：${this.save.data.cultivation}`,
+      70,
+      topY + 29,
+      realmBoxW - 78
+    );
+    if (canBreakNow) {
+      ctx.beginPath();
+      ctx.arc(14 + realmBoxW - 8, topY + 8, 4.5, 0, Math.PI * 2);
+      ctx.fillStyle = PALETTE.cinnabar;
+      ctx.fill();
+    }
+    this.registerButton('top_realm_jump', 14, topY, realmBoxW, 40, () => {
+      this.sound.playClick();
+      this.realmEraTab = this.save.data.realmIndex >= 10 ? 'immortal' : 'mortal';
+      this.screen = 'achievements';
+    });
+
+    // 右上并列：【七日签到】 + 【仙乐/静音】
+    const signCanClaim = this.save.canSignToday();
+    const signBtnW = 54;
+    const signBtnX = w - 14 - 38 - 8 - signBtnW;
+    drawRoundedRect(ctx, signBtnX, topY + 2, signBtnW, 36, 10);
+    ctx.fillStyle = signCanClaim ? PALETTE.cinnabar : 'rgba(243, 237, 226, 0.9)';
     ctx.fill();
     ctx.strokeStyle = PALETTE.boardLine;
     ctx.lineWidth = 1.2;
     ctx.stroke();
-
-    drawRoundedRect(ctx, 22, topY + 6, 42, 28, 12);
-    ctx.fillStyle = PALETTE.cinnabar;
-    ctx.fill();
-    ctx.font = `bold 13px ${SERIF_FONT}`;
-    ctx.fillStyle = '#FAF6EE';
     ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(realm.badge, 43, topY + 20);
+    ctx.font = `bold 12px ${SERIF_FONT}`;
+    ctx.fillStyle = signCanClaim ? '#FAF6EE' : PALETTE.inkChar;
+    ctx.fillText('签到礼', signBtnX + signBtnW / 2, topY + 20);
+    if (signCanClaim) {
+      ctx.beginPath();
+      ctx.arc(signBtnX + signBtnW - 6, topY + 6, 4.5, 0, Math.PI * 2);
+      ctx.fillStyle = '#FDE68A';
+      ctx.fill();
+    }
+    this.registerButton('btn_open_signin', signBtnX, topY + 2, signBtnW, 36, () => {
+      this.sound.playClick();
+      this.screen = 'signin';
+    });
 
-    ctx.textAlign = 'left';
-    ctx.font = `bold 13px ${SERIF_FONT}`;
-    ctx.fillStyle = PALETTE.inkChar;
-    ctx.fillText(realm.title, 72, topY + 14);
-    ctx.font = `12px ${SERIF_FONT}`;
-    ctx.fillStyle = PALETTE.gold;
-    ctx.fillText(`修为：${this.save.data.cultivation}`, 72, topY + 29);
-
-    const muteX = w - 54;
+    const muteX = w - 52;
     drawRoundedRect(ctx, muteX, topY + 2, 38, 36, 10);
-    ctx.fillStyle = 'rgba(243, 237, 226, 0.88)';
+    ctx.fillStyle = 'rgba(243, 237, 226, 0.9)';
     ctx.fill();
     ctx.strokeStyle = PALETTE.boardLine;
     ctx.stroke();
-    ctx.textAlign = 'center';
-    ctx.font = `bold 13px ${SERIF_FONT}`;
+    ctx.font = `bold 12px ${SERIF_FONT}`;
     ctx.fillStyle = this.save.data.muted ? PALETTE.inkSubtle : PALETTE.inkChar;
     ctx.fillText(this.save.data.muted ? '静音' : '仙乐', muteX + 19, topY + 20);
     this.registerButton('toggle_mute', muteX, topY + 2, 38, 36, () => {
@@ -200,52 +259,54 @@ export class GameAppRenderer {
       if (!this.save.data.muted) this.sound.playClick();
     });
 
+    // 标题与祥云顶饰
     const orn = this.assets.get('scroll_ornament');
-    const titleBaseY = h * 0.125;
+    const titleBaseY = h * 0.12;
     if (orn) {
-      const ow = Math.min(w * 0.72, 280);
+      const ow = Math.min(w * 0.72, 276);
       const oh = ow * 0.25;
       ctx.drawImage(orn, (w - ow) / 2, titleBaseY - oh * 0.65, ow, oh);
     }
 
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.font = `${Math.round(Math.min(54, w * 0.138))}px ${BRUSH_FONT}`;
+    ctx.font = `${Math.round(Math.min(52, w * 0.135))}px ${BRUSH_FONT}`;
     ctx.lineWidth = 5;
     ctx.strokeStyle = 'rgba(243, 237, 226, 0.95)';
-    ctx.strokeText('汉字修仙', w / 2 - 12, titleBaseY + 38);
+    ctx.strokeText('汉字修仙', w / 2 - 12, titleBaseY + 36);
     ctx.fillStyle = PALETTE.inkChar;
-    ctx.fillText('汉字修仙', w / 2 - 12, titleBaseY + 38);
+    ctx.fillText('汉字修仙', w / 2 - 12, titleBaseY + 36);
 
-    const sealX = w / 2 + Math.min(108, w * 0.27);
-    const sealY = titleBaseY + 12;
-    drawRoundedRect(ctx, sealX, sealY, 34, 50, 6);
+    const sealX = w / 2 + Math.min(106, w * 0.27);
+    const sealY = titleBaseY + 11;
+    drawRoundedRect(ctx, sealX, sealY, 34, 48, 6);
     ctx.fillStyle = PALETTE.cinnabar;
     ctx.fill();
-    ctx.font = `bold 13px ${SERIF_FONT}`;
+    ctx.font = `bold 12px ${SERIF_FONT}`;
     ctx.fillStyle = '#FAF6EE';
-    ctx.fillText('护炉', sealX + 17, sealY + 16);
-    ctx.fillText('成仙', sealX + 17, sealY + 35);
+    ctx.fillText('护炉', sealX + 17, sealY + 15);
+    ctx.fillText('成仙', sealX + 17, sealY + 33);
 
-    const subTagW = Math.min(w - 48, 304);
-    const subTagY = titleBaseY + 68;
-    drawRoundedRect(ctx, (w - subTagW) / 2, subTagY, subTagW, 24, 12);
+    const subTagW = Math.min(w - 44, 312);
+    const subTagY = titleBaseY + 65;
+    drawRoundedRect(ctx, (w - subTagW) / 2, subTagY, subTagW, 23, 11.5);
     ctx.fillStyle = 'rgba(243, 237, 226, 0.88)';
     ctx.fill();
     ctx.strokeStyle = 'rgba(182, 155, 114, 0.55)';
     ctx.lineWidth = 1;
     ctx.stroke();
 
-    ctx.font = `bold 12px ${SERIF_FONT}`;
+    ctx.font = `bold 11.5px ${SERIF_FONT}`;
     ctx.fillStyle = PALETTE.inkChar;
-    ctx.fillText('五灵相克 · 绝世融宝 · 百重天劫斩妖皇', w / 2, subTagY + 12);
+    ctx.fillText('炼气筑基 · 破界飞升 · 十八重仙途证道祖', w / 2, subTagY + 11.5);
 
-    const centerY = h * 0.398;
-    const bobOffset = Math.sin(this.animTime * 2.1) * 5;
-    const auraRadius = Math.min(w * 0.24, 90);
+    // 中央青玉护宗丹炉
+    const centerY = h * 0.382;
+    const bobOffset = Math.sin(this.animTime * 2.1) * 4.5;
+    const auraRadius = Math.min(w * 0.22, 84);
 
     ctx.save();
-    ctx.translate(w / 2, centerY + 14);
+    ctx.translate(w / 2, centerY + 12);
     ctx.rotate(this.animTime * 0.28);
     ctx.strokeStyle = 'rgba(201, 138, 43, 0.36)';
     ctx.lineWidth = 1.5;
@@ -257,29 +318,58 @@ export class GameAppRenderer {
     ctx.restore();
 
     const furnaceImg = this.assets.get('furnace_jade');
-    const fSize = Math.min(w * 0.4, h * 0.2, 162);
+    const fSize = Math.min(w * 0.38, h * 0.19, 152);
     if (furnaceImg) {
       ctx.drawImage(furnaceImg, (w - fSize) / 2, centerY - fSize / 2 + bobOffset, fSize, fSize);
     }
 
-    if (this.save.data.bestWave > 0) {
-      ctx.font = `bold 12px ${SERIF_FONT}`;
+    const chapterStart = this.save.getUnlockedChapterStartWave();
+    if (chapterStart > 1) {
+      // 允许玩家一键切换“章节直达”或“从第1关重修”
+      const swW = 228;
+      const swH = 24;
+      const swX = (w - swW) / 2;
+      const swY = centerY + fSize * 0.5;
+      drawRoundedRect(ctx, swX, swY, swW, swH, 12);
+      ctx.fillStyle = 'rgba(243, 237, 226, 0.9)';
+      ctx.fill();
+      ctx.strokeStyle = PALETTE.gold;
+      ctx.stroke();
+      ctx.font = `bold 11px ${SERIF_FONT}`;
+      ctx.fillStyle = PALETTE.cinnabarDark;
+      ctx.fillText(
+        this.useChapterSkip
+          ? `传送阵开启：直达第 ${chapterStart} 关 (点击切回1关)`
+          : `当前从第 1 关出发 (点击直达第 ${chapterStart} 关)`,
+        w / 2,
+        swY + 12
+      );
+      this.registerButton('toggle_chapter_skip', swX, swY, swW, swH, () => {
+        this.sound.playClick();
+        this.useChapterSkip = !this.useChapterSkip;
+      });
+    } else if (this.save.getHighestWaveOverall() > 0) {
+      ctx.font = `bold 11.5px ${SERIF_FONT}`;
       ctx.fillStyle = PALETTE.inkMuted;
-      ctx.fillText(`最高渡劫记录：第 ${this.save.data.bestWave} / 100 关`, w / 2, centerY + fSize * 0.55);
+      ctx.fillText(
+        `最高渡劫：第 ${this.save.getHighestWaveOverall()} 关（满10关开启章节传送阵）`,
+        w / 2,
+        centerY + fSize * 0.53
+      );
     }
 
     const savedSnap = this.save.loadBattleSnapshot();
     if (savedSnap) {
       const resumeW = 204;
-      const resumeH = 30;
+      const resumeH = 28;
       const rx = (w - resumeW) / 2;
       const ry = centerY - fSize * 0.62;
-      drawRoundedRect(ctx, rx, ry, resumeW, resumeH, 15);
-      ctx.fillStyle = 'rgba(47, 158, 119, 0.92)';
+      drawRoundedRect(ctx, rx, ry, resumeW, resumeH, 14);
+      ctx.fillStyle = 'rgba(47, 158, 119, 0.94)';
       ctx.fill();
       ctx.font = `bold 12px ${SERIF_FONT}`;
       ctx.fillStyle = '#FAF6EE';
-      ctx.fillText(`继续第 ${savedSnap.wave} 关未竟天劫 ▶`, w / 2, ry + 15);
+      ctx.fillText(`继续第 ${savedSnap.wave} 关未竟天劫 ▶`, w / 2, ry + 14);
       this.registerButton('resume_snap', rx, ry, resumeW, resumeH, () => {
         this.sound.playClick();
         this.session.restoreSnapshot(savedSnap);
@@ -287,10 +377,12 @@ export class GameAppRenderer {
       });
     }
 
+    // 主模式大按钮：【下山镇妖 · 凡仙主线】
+    const targetStartWave = chapterStart > 1 && this.useChapterSkip ? chapterStart : 1;
     const mainBtnW = Math.min(w * 0.82, 326);
-    const mainBtnH = Math.round(mainBtnW * 0.295);
+    const mainBtnH = Math.round(mainBtnW * 0.285);
     const mainBtnX = (w - mainBtnW) / 2;
-    const mainBtnY = h * 0.552;
+    const mainBtnY = h * 0.542;
     this.drawPlaqueButton(
       ctx,
       'primary',
@@ -299,21 +391,23 @@ export class GameAppRenderer {
       mainBtnW,
       mainBtnH,
       '下山镇妖',
-      '百关天劫 · 10关妖将 · 50/100关魔尊'
+      targetStartWave > 1
+        ? `第 ${targetStartWave} 关携资出发 · 冲击仙界十八境`
+        : '凡尘300关飞升 · 仙界1500关证道祖'
     );
     this.registerButton('start_defense', mainBtnX, mainBtnY, mainBtnW, mainBtnH, () => {
       this.sound.playUltimateChord();
-      this.session.startNewRun('defense');
+      this.session.startNewRun('defense', false, targetStartWave);
       this.screen = 'battle';
     });
 
+    // 双核心冲榜副模式：【万劫无尽榜】 + 【每日渡劫】
     const subGap = 10;
-    const row1Y = mainBtnY + mainBtnH + 12;
+    const row1Y = mainBtnY + mainBtnH + 10;
     const subW = (w - 36 - subGap) / 2;
-    const subH = 62;
+    const subH = 60;
 
-    const todayKey = SeededRng.getTodayKey();
-    const todayBest = this.save.data.dailyBestMap[todayKey] ?? 0;
+    const bestEndless = Math.max(this.save.data.bestEndlessWave, this.save.data.bestWave);
     this.drawPlaqueButton(
       ctx,
       'secondary',
@@ -321,15 +415,17 @@ export class GameAppRenderer {
       row1Y,
       subW,
       subH,
-      '每日渡劫',
-      todayBest > 0 ? `今日最佳：${todayBest}关` : '全服同题 · 公平牌序'
+      '万劫无尽榜',
+      bestEndless > 0 ? `最高 ${bestEndless} 层 · 无限冲榜` : '无限闯关 · 争天骄榜首'
     );
-    this.registerButton('start_daily', 18, row1Y, subW, subH, () => {
+    this.registerButton('start_endless', 18, row1Y, subW, subH, () => {
       this.sound.playUltimateChord();
-      this.session.startNewRun('daily_seed');
+      this.session.startNewRun('endless_tower', false, 1);
       this.screen = 'battle';
     });
 
+    const todayKey = SeededRng.getTodayKey();
+    const todayBest = this.save.data.dailyBestMap[todayKey] ?? 0;
     const rightSubX = 18 + subW + subGap;
     this.drawPlaqueButton(
       ctx,
@@ -338,47 +434,65 @@ export class GameAppRenderer {
       row1Y,
       subW,
       subH,
-      '宗门斗法',
-      FEATURE_FLAGS.enablePvpMode ? '1v1 双阵对推' : '1v1对推 · 筑基将启'
+      '每日渡劫',
+      todayBest > 0 ? `今日最佳：${todayBest}关` : '全服同题 · 公平擂台'
     );
-    this.registerButton('mode_pvp_preview', rightSubX, row1Y, subW, subH, () => {
-      this.sound.playClick();
-      this.showToast('【宗门斗法 1v1 对推】与【太荒灵数阵】将在下一阶段紧随解锁！');
+    this.registerButton('start_daily', rightSubX, row1Y, subW, subH, () => {
+      this.sound.playUltimateChord();
+      this.session.startNewRun('daily_seed', false, 1);
+      this.screen = 'battle';
     });
 
-    const row2Y = row1Y + subH + 9;
-    const wideSubW = w - 36;
-    const wideSubH = 48;
+    // 多玩法矩阵预告双横牌：【1v1 宗门斗法】 & 【太荒灵数阵】
+    const row2Y = row1Y + subH + 8;
+    const miniH = 44;
     this.drawPlaqueButton(
       ctx,
       'secondary',
       18,
       row2Y,
-      wideSubW,
-      wideSubH,
-      '太荒灵数阵 · 秘境预告',
-      '灵数倍增合成召唤上古神兽 · 路线塔防模式筹备中'
+      subW,
+      miniH,
+      '宗门斗法 1v1',
+      '双阵人机对推 · 即将开启'
     );
-    this.registerButton('mode_taihuang_preview', 18, row2Y, wideSubW, wideSubH, () => {
+    this.registerButton('mode_pvp_preview', 18, row2Y, subW, miniH, () => {
       this.sound.playClick();
-      this.showToast('先闯百关镇妖积攒修为，【太荒灵数阵】即将开放！');
+      this.showToast('【1v1 宗门斗法】双棋盘对推模式紧随上线！');
     });
 
-    const navY = h - 72;
+    this.drawPlaqueButton(
+      ctx,
+      'secondary',
+      rightSubX,
+      row2Y,
+      subW,
+      miniH,
+      '太荒灵数阵',
+      '数字召唤塔防 · 即将开启'
+    );
+    this.registerButton('mode_taihuang_preview', rightSubX, row2Y, subW, miniH, () => {
+      this.sound.playClick();
+      this.showToast('【太荒灵数阵】数字倍增召唤塔防模式紧随上线！');
+    });
+
+    // 底部 4 大核心长留导航玉印：永久道基 | 仙途境界 | 天骄排行 | 属性图鉴
+    const navY = h - 70;
     const navGap = 8;
     const navW = (w - 32 - navGap * 3) / 4;
     const navH = 54;
-    const canUpgradeAny = SECT_TALENTS.some(
-      (t) =>
-        (this.save.data.talents[t.id] ?? 0) < t.maxLevel &&
-        this.save.data.cultivation >= this.save.getTalentUpgradeCost(t)
-    );
+    const canUpgradeAny = SECT_TALENTS.some((t) => {
+      if (this.save.data.realmIndex < t.unlockRealmIndex) return false;
+      const lv = this.save.data.talents[t.id] ?? 0;
+      const cap = this.save.getEffectiveTalentCap(t);
+      return lv < cap && this.save.data.cultivation >= this.save.getTalentUpgradeCost(t);
+    });
 
     const navItems = [
       {
         id: 'nav_talents',
-        title: '宗门灵根',
-        sub: '永久养成',
+        title: '永久道基',
+        sub: '三大秘卷',
         dot: canUpgradeAny,
         action: () => {
           this.sound.playClick();
@@ -386,31 +500,33 @@ export class GameAppRenderer {
         }
       },
       {
-        id: 'nav_codex',
-        title: '属性图鉴',
-        sub: '数值/克制表',
+        id: 'nav_realm',
+        title: '仙途境界',
+        sub: `${realm.badge}·渡劫`,
+        dot: canBreakNow,
         action: () => {
           this.sound.playClick();
-          this.codexTab = 'fusion';
-          this.screen = 'codex';
-        }
-      },
-      {
-        id: 'nav_ach',
-        title: '仙途道号',
-        sub: realm.badge,
-        action: () => {
-          this.sound.playClick();
+          this.realmEraTab = this.save.data.realmIndex >= 10 ? 'immortal' : 'mortal';
           this.screen = 'achievements';
         }
       },
       {
-        id: 'nav_share',
-        title: '题词邀友',
-        sub: '纯内容传书',
+        id: 'nav_rank',
+        title: '天骄排行',
+        sub: '无尽风云榜',
         action: () => {
           this.sound.playClick();
-          this.shareCurrentHonor();
+          this.screen = 'leaderboard';
+        }
+      },
+      {
+        id: 'nav_codex',
+        title: '属性图鉴',
+        sub: '数值/克制',
+        action: () => {
+          this.sound.playClick();
+          this.codexTab = 'fusion';
+          this.screen = 'codex';
         }
       }
     ];
@@ -418,7 +534,7 @@ export class GameAppRenderer {
     navItems.forEach((item, idx) => {
       const nx = 16 + idx * (navW + navGap);
       drawRoundedRect(ctx, nx, navY, navW, navH, 10);
-      ctx.fillStyle = 'rgba(243, 237, 226, 0.92)';
+      ctx.fillStyle = 'rgba(243, 237, 226, 0.93)';
       ctx.fill();
       ctx.strokeStyle = PALETTE.boardLine;
       ctx.lineWidth = 1.3;
@@ -435,7 +551,7 @@ export class GameAppRenderer {
 
       if (item.dot) {
         ctx.beginPath();
-        ctx.arc(nx + navW - 9, navY + 9, 4.5, 0, Math.PI * 2);
+        ctx.arc(nx + navW - 8, navY + 8, 4.5, 0, Math.PI * 2);
         ctx.fillStyle = PALETTE.cinnabar;
         ctx.fill();
       }
@@ -444,13 +560,13 @@ export class GameAppRenderer {
     });
   }
 
-  // ==================== 2. 战斗演武场与 5×5 八卦丹阵页 ====================
+  // ==================== 2. 战斗演武页 ====================
   private renderBattleScreen(ctx: CanvasRenderingContext2D, w: number, h: number): void {
     this.drawFullBackground(ctx, 'bg_battle', w, h);
 
     const topBarH = Math.max(48, Math.round(h * 0.07));
     const bottomBarH = Math.max(104, Math.round(h * 0.152));
-    const inspectBarH = 26; // 棋盘正上方：选中字块的实时属性明细栏
+    const inspectBarH = 26;
     const furnaceZoneH = Math.max(54, Math.round(h * 0.078));
 
     const maxBoardSize = Math.min(w - 28, Math.round(h * 0.405));
@@ -466,28 +582,14 @@ export class GameAppRenderer {
     const arenaH = Math.max(96, furnaceY - this.furnaceCenter.r - 6 - arenaTop);
     this.arenaRect = { x: 12, y: arenaTop, w: w - 24, h: arenaH };
 
-    // 1. 顶部关卡与属性克制预告栏
     this.renderBattleTopBar(ctx, w, topBarH);
-
-    // 2. 演武场（含小妖属性角标、Boss 水墨原画立绘与顶部威压大血条）
     this.renderArenaBattlefield(ctx, w);
-
-    // 3. 护宗丹炉防线 + 一键合凡
     this.renderFurnaceDefenseLine(ctx, w);
-
-    // 4. 【新增】选中字块实时完整属性条（等级/五行克制/攻击/攻速/暴击/穿甲）
     this.renderInspectedTileBar(ctx, w, inspectBarY, inspectBarH);
-
-    // 5. 5×5 八卦丹阵棋盘
     this.renderBaguaBoard(ctx, w);
-
-    // 6. 底部单手操作台
     this.renderBattleBottomDeck(ctx, w, h, bottomBarH);
-
-    // 7. 战斗特效与飘字
     this.effects.render(ctx, w, h);
 
-    // 8. 悬空拖拽中的玉石字块
     if (this.draggingCell?.tile) {
       const cellPx = this.boardRect.w / 5;
       const liftSize = cellPx * 1.14;
@@ -504,18 +606,19 @@ export class GameAppRenderer {
       ctx.restore();
     }
 
-    // 8.5 首次游玩 4 步实操交互式新手引导层
     if (
       this.session.tutorialStep > 0 &&
       !this.session.paused &&
       !this.inBattleGuideOpen &&
+      !this.session.pendingRevivePrompt &&
       !this.session.runEnded
     ) {
       this.renderTutorialOverlay(ctx, w, h);
     }
 
-    // 9. 局内模态层（仙缘三选一 / 灵笔定向改字 / 4-Tab全数值属性速查 / 暂停 / 结算）
-    if (this.session.pendingRelicChoices) {
+    if (this.session.pendingRevivePrompt) {
+      this.renderReviveModal(ctx, w, h);
+    } else if (this.session.pendingRelicChoices) {
       this.renderRelicModal(ctx, w, h);
     } else if (this.session.brushChoices) {
       this.renderBrushModal(ctx, w, h);
@@ -559,7 +662,6 @@ export class GameAppRenderer {
     ctx.fillStyle = this.session.isBossWave ? PALETTE.cinnabar : PALETTE.inkChar;
     ctx.fillText(this.session.waveTitle, centerX, barH * 0.34, w - 138);
 
-    // 第二行：实时展示已点亮神通印 或 当前关卡五行弱点提示！
     if (this.session.activeIdioms.length > 0) {
       const badgeStr = this.session.activeIdioms
         .map((i) => `印【${i.name}·${ELEMENT_META[i.element].short}】`)
@@ -621,7 +723,6 @@ export class GameAppRenderer {
       ctx.fillText(`铜墙铁壁 · ${this.session.wallBarrierTimer.toFixed(1)}s`, x + w / 2, wy - 8);
     }
 
-    // 绘制小妖与水墨工笔大小 Boss
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     for (const e of this.session.enemies) {
@@ -644,11 +745,9 @@ export class GameAppRenderer {
         ctx.stroke();
       }
 
-      // 若是拥有宋代工笔原画的 10关/50关/100关 Boss，直接绘制威严立绘！
       const bossImg = e.bossSpriteKey ? this.assets.get(e.bossSpriteKey) : undefined;
       if (e.trait === 'boss' && bossImg && bossImg.width) {
         const drawSz = r * 2.55;
-        // 脚下威压光盘
         ctx.beginPath();
         ctx.arc(ex, ey + 2, r * 1.12, 0, Math.PI * 2);
         ctx.fillStyle =
@@ -682,7 +781,6 @@ export class GameAppRenderer {
         ctx.fillText(e.hanzi, ex, ey + 1);
       }
 
-      // 单位头顶血条 + 右侧迷你五灵属性豆
       const hpRatio = Math.max(0, Math.min(1, e.hp / e.maxHp));
       const bw = r * 2.1;
       const bh = e.trait === 'boss' ? 5.5 : 3.5;
@@ -693,7 +791,6 @@ export class GameAppRenderer {
       ctx.fillStyle = e.trait === 'boss' ? PALETTE.cinnabar : elemMeta.color;
       ctx.fillRect(bx, by, bw * hpRatio, bh);
 
-      // 小妖五灵字角标（方便一眼看出拿什么字克制）
       if (e.trait !== 'boss') {
         ctx.font = `bold 9px ${SERIF_FONT}`;
         ctx.fillStyle = elemMeta.color;
@@ -701,7 +798,6 @@ export class GameAppRenderer {
       }
     }
 
-    // 绘制弹幕
     for (const p of this.session.projectiles) {
       const px = x + p.x * w;
       const py = y + p.y * h;
@@ -728,7 +824,6 @@ export class GameAppRenderer {
       ctx.restore();
     }
 
-    // 若场上有 Boss，在演武场顶部居中置顶绘制【妖王威压专属面板（含属性弱点与护甲/闪避词条）】
     const activeBoss = this.session.getActiveBoss();
     if (activeBoss) {
       this.renderActiveBossHud(ctx, screenW, y + 4, activeBoss);
@@ -784,7 +879,6 @@ export class GameAppRenderer {
     ctx.fillStyle = '#FAF6EE';
     ctx.fillText(`${Math.max(0, Math.ceil(boss.hp))}/${boss.maxHp}`, bx + bw - 10, topY + 13);
 
-    // 血条槽
     const barX = bx + 10;
     const barY = topY + 23;
     const barW = bw - 20;
@@ -799,7 +893,6 @@ export class GameAppRenderer {
       ctx.fill();
     }
 
-    // 底部词条说明（护甲 / 闪避 / 回血）
     ctx.textAlign = 'left';
     ctx.font = `10px ${SERIF_FONT}`;
     ctx.fillStyle = '#E5DAC7';
@@ -812,10 +905,9 @@ export class GameAppRenderer {
     ctx.restore();
   }
 
-  /** 棋盘正上方：当前选中字块的实时完整数值条（让每个字、每次升阶、每次融合的战力提升一目了然！） */
   private renderInspectedTileBar(
     ctx: CanvasRenderingContext2D,
-    w: number,
+    _w: number,
     barY: number,
     barH: number
   ): void {
@@ -839,7 +931,7 @@ export class GameAppRenderer {
       ctx.font = `11px ${SERIF_FONT}`;
       ctx.fillStyle = PALETTE.inkMuted;
       ctx.fillText(
-        '轻点任意玉字可查看实时攻击/暴击/穿甲/克制属性 · 左下可查全配方表',
+        '轻点任意玉字查看实时攻击/暴击/穿甲/克制 · 左下可查全配方表',
         bx + bw / 2,
         barY + barH / 2
       );
@@ -858,8 +950,7 @@ export class GameAppRenderer {
     if (cfg.key === 'zhen') {
       detail = `十字4格攻速+35% · 伤害+25% · 暴击+8%`;
     } else if (cfg.key === 'ju' || cfg.key === 'fusion_xian') {
-      const per3s =
-        TIER_STYLES[tier].juProducePer3s * (cfg.key === 'fusion_xian' ? 2 : 1);
+      const per3s = TIER_STYLES[tier].juProducePer3s * (cfg.key === 'fusion_xian' ? 2 : 1);
       detail = `每3秒+${per3s}灵石 | 攻${finalAtk} | 暴击${Math.round(critRate * 100)}%`;
     } else if (cfg.key === 'dun' || cfg.key === 'fusion_lian') {
       detail = `前排每${cfg.atkInterval}s叠盾 · 反伤近战妖兽`;
@@ -1032,7 +1123,7 @@ export class GameAppRenderer {
         if (isNextUnlock) {
           this.registerButton(`unlock_${cell.row}_${cell.col}`, cx, cy, cw, ch, () => {
             if (!this.session.unlockNextBoardCellBySpirit()) {
-              this.showToast(`灵石不足 ${BALANCE_CONSTANTS.UNLOCK_CELL_COST}（或等待每 5 波免费解封 2 格）`);
+              this.showToast(`灵石不足 ${BALANCE_CONSTANTS.UNLOCK_CELL_COST}（或等待每 5 关免费解封 2 格）`);
             }
           });
         }
@@ -1157,14 +1248,13 @@ export class GameAppRenderer {
 
     this.registerButton('btn_spirit_brush', brushBoxX, brushBoxY, brushBoxW, brushBoxH - 24, () => {
       if (this.session.brushCount <= 0) {
-        this.showToast('暂无【朱砂灵笔】，每过 5 关或斩杀妖将/魔尊必得！');
+        this.showToast('暂无【朱砂灵笔】，每过 5 关、签到或斩杀妖将必得！');
         return;
       }
       this.sound.playClick();
       this.session.selectingBrushTarget = !this.session.selectingBrushTarget;
     });
 
-    // 左下：【属性速查】高亮朱砂描边键（点开查看所有融合攻击力、神通倍率与五灵克制）
     const guideY = brushBoxY + brushBoxH - 21;
     drawRoundedRect(ctx, brushBoxX, guideY, brushBoxW, 21, 6);
     ctx.fillStyle = PALETTE.cinnabar;
@@ -1237,7 +1327,605 @@ export class GameAppRenderer {
     ctx.restore();
   }
 
-  // ==================== 3. 4-Tab 全数值属性速查与神通图鉴（主页 & 战斗内共用） ====================
+  // ==================== 3. 三大秘卷 · 10 项永久道基页（彻底修复右侧按钮压字！） ====================
+  private renderTalentsScreen(ctx: CanvasRenderingContext2D, w: number, h: number): void {
+    this.drawFullBackground(ctx, 'bg_home', w, h);
+
+    const realm = getRealmStage(this.save.data.realmIndex);
+    this.renderSubpageHeader(
+      ctx,
+      w,
+      '宗门道基 · 长生秘卷',
+      `修为：${this.save.data.cultivation}  |  当前${realm.badge}境上限 Lv.${realm.talentCap}`
+    );
+
+    // 3 大秘卷切换标签
+    const tabs: Array<{ id: TalentCategory; label: string; unlockIdx: number }> = [
+      { id: 'root', label: '先天灵根(4)', unlockIdx: 0 },
+      { id: 'sword', label: '无上剑心(3)', unlockIdx: 1 },
+      { id: 'immortal', label: '仙界法则(3)', unlockIdx: 2 }
+    ];
+    const tabY = 106;
+    const tabGap = 8;
+    const tabW = (w - 32 - tabGap * 2) / 3;
+
+    tabs.forEach((t, i) => {
+      const tx = 16 + i * (tabW + tabGap);
+      const active = this.talentTab === t.id;
+      const locked = this.save.data.realmIndex < t.unlockIdx;
+      drawRoundedRect(ctx, tx, tabY, tabW, 34, 8);
+      ctx.fillStyle = active ? PALETTE.cinnabar : locked ? PALETTE.boardSlotLocked : PALETTE.boardSlotBg;
+      ctx.fill();
+      ctx.strokeStyle = active ? PALETTE.goldBright : PALETTE.boardLine;
+      ctx.stroke();
+
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.font = `bold 12px ${SERIF_FONT}`;
+      ctx.fillStyle = active ? '#FAF6EE' : PALETTE.inkChar;
+      ctx.fillText(
+        locked ? `🔒${t.label}` : t.label,
+        tx + tabW / 2,
+        tabY + 17,
+        tabW - 8
+      );
+      this.registerButton(`tal_tab_${t.id}`, tx, tabY, tabW, 34, () => {
+        this.sound.playClick();
+        this.talentTab = t.id;
+      });
+    });
+
+    const filtered = SECT_TALENTS.filter((t) => t.category === this.talentTab);
+    const startY = 150;
+    const availH = h - startY - 18;
+    const cardH = Math.min(104, Math.floor((availH - (filtered.length - 1) * 10) / filtered.length));
+
+    filtered.forEach((def, idx) => {
+      const cy = startY + idx * (cardH + 10);
+      const lv = this.save.data.talents[def.id] ?? 0;
+      const lockedByRealm = this.save.data.realmIndex < def.unlockRealmIndex;
+      const cap = this.save.getEffectiveTalentCap(def);
+      const isTrueMax = lv >= def.maxLevel;
+      const isRealmCapped = !isTrueMax && lv >= cap;
+      const cost = this.save.getTalentUpgradeCost(def);
+      const canBuy = !lockedByRealm && !isTrueMax && !isRealmCapped && this.save.data.cultivation >= cost;
+
+      drawRoundedRect(ctx, 16, cy, w - 32, cardH, 12);
+      ctx.fillStyle = lockedByRealm ? 'rgba(221, 209, 188, 0.72)' : 'rgba(243, 237, 226, 0.95)';
+      ctx.fill();
+      ctx.strokeStyle = canBuy ? PALETTE.gold : PALETTE.boardLine;
+      ctx.lineWidth = canBuy ? 1.8 : 1.3;
+      ctx.stroke();
+
+      // 左侧玉石图标（尺寸收敛至 58px，留出宽裕中栏文字区）
+      const iconSz = Math.min(58, cardH - 18);
+      const surf = this.tileCache.getTileSurface(
+        def.iconCharKey,
+        Math.min(6, 1 + Math.floor(lv / 8)),
+        iconSz
+      );
+      ctx.drawImage(surf, 26, cy + (cardH - iconSz) / 2, iconSz, iconSz);
+
+      // 右侧升级按钮坐标先算好，严格限制中间文字最大宽度防遮挡！
+      const btnW = 90;
+      const btnH = 40;
+      const bx = w - 26 - btnW;
+      const by = cy + (cardH - btnH) / 2;
+
+      const textX = 26 + iconSz + 10;
+      const maxTextW = bx - textX - 10; // 核心防压字约束！
+
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.font = `bold 15px ${SERIF_FONT}`;
+      ctx.fillStyle = PALETTE.inkChar;
+      ctx.fillText(`${def.name}  Lv.${lv}/${cap}`, textX, cy + cardH * 0.33, maxTextW);
+
+      ctx.font = `12px ${SERIF_FONT}`;
+      ctx.fillStyle = lockedByRealm ? PALETTE.cinnabarDark : PALETTE.inkMuted;
+      const unlockStage = getRealmStage(def.unlockRealmIndex);
+      ctx.fillText(
+        lockedByRealm ? `需突破至【${unlockStage.badge}】境开启` : def.shortDesc,
+        textX,
+        cy + cardH * 0.68,
+        maxTextW
+      );
+
+      drawRoundedRect(ctx, bx, by, btnW, btnH, 10);
+      ctx.fillStyle =
+        lockedByRealm || isTrueMax
+          ? PALETTE.boardSlotLocked
+          : isRealmCapped
+            ? '#FFF5F2'
+            : canBuy
+              ? PALETTE.cinnabar
+              : PALETTE.boardSlotBg;
+      ctx.fill();
+      ctx.strokeStyle = isRealmCapped ? PALETTE.cinnabar : PALETTE.boardLine;
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+
+      ctx.textAlign = 'center';
+      ctx.font = `bold 12px ${SERIF_FONT}`;
+      ctx.fillStyle = canBuy ? '#FAF6EE' : isRealmCapped ? PALETTE.cinnabar : PALETTE.inkChar;
+      const btnLabel = lockedByRealm
+        ? `${unlockStage.badge}开启`
+        : isTrueMax
+          ? '已臻圆满'
+          : isRealmCapped
+            ? '去渡劫升限'
+            : `${cost} 修为`;
+      ctx.fillText(btnLabel, bx + btnW / 2, by + btnH / 2, btnW - 8);
+
+      this.registerButton(`up_talent_${def.id}`, bx, by, btnW, btnH, () => {
+        if (isRealmCapped || lockedByRealm) {
+          this.sound.playClick();
+          this.screen = 'achievements';
+          this.showToast('突破更高修仙大境界，即可解锁更高道基等级上限！');
+          return;
+        }
+        const res = this.save.upgradeTalent(def.id);
+        if (res === 'ok') {
+          this.sound.playMerge(false);
+          this.showToast(`【${def.name}】精进至 Lv.${this.save.data.talents[def.id]}`);
+        } else if (res === 'no_cultivation') {
+          this.showToast(`修为不足 ${cost}，可通过闯关、无尽榜或七日签到获取`);
+        }
+      });
+    });
+  }
+
+  // ==================== 4. 18 重凡仙渡劫突破页（炼气→飞升→真仙→道祖） ====================
+  private renderRealmBreakthroughScreen(ctx: CanvasRenderingContext2D, w: number, h: number): void {
+    this.drawFullBackground(ctx, 'bg_home', w, h);
+
+    const curRealm = getRealmStage(this.save.data.realmIndex);
+    const bt = this.save.canBreakthroughNextRealm();
+    const highestWave = this.save.getHighestWaveOverall();
+
+    this.renderSubpageHeader(
+      ctx,
+      w,
+      '十八重仙途 · 渡劫飞升',
+      `当前尊号：【${curRealm.title}】 | 最高闯至第 ${highestWave} 关`
+    );
+
+    // 顶部【渡劫台】大卡片
+    const stageCardY = 106;
+    const stageCardH = 114;
+    drawRoundedRect(ctx, 16, stageCardY, w - 32, stageCardH, 12);
+    ctx.fillStyle = 'rgba(250, 246, 238, 0.96)';
+    ctx.fill();
+    ctx.strokeStyle = PALETTE.gold;
+    ctx.lineWidth = 1.8;
+    ctx.stroke();
+
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.font = `bold 13px ${SERIF_FONT}`;
+    ctx.fillStyle = PALETTE.cinnabar;
+    ctx.fillText(
+      `当前境界威压：全局攻击 +${Math.round(curRealm.atkBonusRatio * 100)}% · 丹炉生命 +${curRealm.hpBonusFlat} · 道基上限 Lv.${curRealm.talentCap}`,
+      28,
+      stageCardY + 22,
+      w - 56
+    );
+
+    if (bt.hasNext && bt.nextStage) {
+      const ns = bt.nextStage;
+      const ready = bt.waveMet && bt.cultivationMet;
+      ctx.font = `bold 13px ${SERIF_FONT}`;
+      ctx.fillStyle = PALETTE.inkChar;
+      ctx.fillText(
+        `下一境【${ns.badge}·${ns.title.split('·')[1] ?? ''}】：需破第 ${ns.reqWave} 关(${highestWave}/${ns.reqWave}) & ${ns.breakthroughCost} 修为`,
+        28,
+        stageCardY + 48,
+        w - 56
+      );
+
+      const btnW = w - 64;
+      const btnH = 38;
+      const bx = 32;
+      const by = stageCardY + 66;
+      drawRoundedRect(ctx, bx, by, btnW, btnH, 19);
+      ctx.fillStyle = ready ? PALETTE.cinnabar : PALETTE.boardSlotBg;
+      ctx.fill();
+      ctx.strokeStyle = ready ? PALETTE.goldBright : PALETTE.boardLine;
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+
+      ctx.textAlign = 'center';
+      ctx.font = `bold 14px ${SERIF_FONT}`;
+      ctx.fillStyle = ready ? '#FAF6EE' : PALETTE.inkMuted;
+      ctx.fillText(
+        ready
+          ? `⚡ 引九霄天雷渡劫 · 晋升【${ns.badge}】境！`
+          : !bt.waveMet
+            ? `尚需闯过第 ${ns.reqWave} 关方可引动天劫`
+            : `尚需积攒 ${ns.breakthroughCost - this.save.data.cultivation} 修为方可渡劫`,
+        w / 2,
+        by + btnH / 2,
+        btnW - 20
+      );
+
+      this.registerButton('btn_do_breakthrough', bx, by, btnW, btnH, () => {
+        if (this.save.breakthroughNextRealm()) {
+          this.sound.playUltimateChord();
+          const after = getRealmStage(this.save.data.realmIndex);
+          this.realmEraTab = after.index >= 10 ? 'immortal' : 'mortal';
+          this.showToast(`渡劫功成！恭贺道友晋升【${after.title}】，道基上限升至 Lv.${after.talentCap}！`, 3.0);
+        } else {
+          this.sound.playClick();
+          this.showToast('尚未满足渡劫所需的最高关卡或修为条件');
+        }
+      });
+    } else {
+      ctx.textAlign = 'center';
+      ctx.font = `bold 15px ${SERIF_FONT}`;
+      ctx.fillStyle = PALETTE.cinnabar;
+      ctx.fillText('已臻鸿蒙万古至高【道祖】之境，万劫不磨！', w / 2, stageCardY + 68);
+    }
+
+    // 凡尘十境 vs 仙界八境 切换标签
+    const tabY = stageCardY + stageCardH + 8;
+    const halfW = (w - 40) / 2;
+    const eraTabs: Array<{ id: RealmEraTab; label: string }> = [
+      { id: 'mortal', label: '凡尘十境 (炼气→飞升)' },
+      { id: 'immortal', label: '仙界八境 (真仙→道祖)' }
+    ];
+    eraTabs.forEach((et, idx) => {
+      const tx = 16 + idx * (halfW + 8);
+      const active = this.realmEraTab === et.id;
+      drawRoundedRect(ctx, tx, tabY, halfW, 32, 8);
+      ctx.fillStyle = active ? PALETTE.cinnabar : PALETTE.boardSlotBg;
+      ctx.fill();
+      ctx.strokeStyle = PALETTE.boardLine;
+      ctx.stroke();
+      ctx.textAlign = 'center';
+      ctx.font = `bold 12px ${SERIF_FONT}`;
+      ctx.fillStyle = active ? '#FAF6EE' : PALETTE.inkChar;
+      ctx.fillText(et.label, tx + halfW / 2, tabY + 16);
+      this.registerButton(`era_tab_${et.id}`, tx, tabY, halfW, 32, () => {
+        this.sound.playClick();
+        this.realmEraTab = et.id;
+      });
+    });
+
+    const list = REALM_STAGES.filter((r) =>
+      this.realmEraTab === 'mortal' ? r.index < 10 : r.index >= 10
+    );
+    const listTop = tabY + 40;
+    const availH = h - listTop - 12;
+    // 双列紧凑排布（凡尘10个=5行×2列；仙界8个=4行×2列），一屏尽览全貌零拥挤！
+    const rows = Math.ceil(list.length / 2);
+    const cellH = Math.min(58, Math.floor((availH - (rows - 1) * 6) / rows));
+    const cellW = (w - 38) / 2;
+
+    list.forEach((st, i) => {
+      const r = Math.floor(i / 2);
+      const c = i % 2;
+      const cx = 16 + c * (cellW + 6);
+      const cy = listTop + r * (cellH + 6);
+      const reached = this.save.data.realmIndex >= st.index;
+      const isCurrent = this.save.data.realmIndex === st.index;
+
+      drawRoundedRect(ctx, cx, cy, cellW, cellH, 9);
+      ctx.fillStyle = isCurrent
+        ? '#FFF5F2'
+        : reached
+          ? 'rgba(243, 237, 226, 0.96)'
+          : 'rgba(221, 209, 188, 0.58)';
+      ctx.fill();
+      ctx.strokeStyle = isCurrent ? PALETTE.cinnabar : reached ? PALETTE.gold : PALETTE.boardLine;
+      ctx.lineWidth = isCurrent ? 2 : 1;
+      ctx.stroke();
+
+      ctx.textAlign = 'left';
+      ctx.font = `bold 13px ${SERIF_FONT}`;
+      ctx.fillStyle = reached ? PALETTE.cinnabarDark : PALETTE.inkChar;
+      ctx.fillText(
+        `${st.index + 1}.【${st.badge}】${st.reqWave}关`,
+        cx + 8,
+        cy + cellH * 0.34,
+        cellW - 16
+      );
+
+      ctx.font = `10.5px sans-serif`;
+      ctx.fillStyle = PALETTE.inkMuted;
+      ctx.fillText(
+        `攻+${Math.round(st.atkBonusRatio * 100)}% · 炉+${st.hpBonusFlat} · 限Lv.${st.talentCap}`,
+        cx + 8,
+        cy + cellH * 0.72,
+        cellW - 16
+      );
+    });
+  }
+
+  // ==================== 5. 七日仙缘轮回签到页 ====================
+  private renderSignInScreen(ctx: CanvasRenderingContext2D, w: number, h: number): void {
+    this.drawFullBackground(ctx, 'bg_home', w, h);
+
+    const canSign = this.save.canSignToday();
+    const curCycleDay = this.save.getCurrentSignCycleDay();
+
+    this.renderSubpageHeader(
+      ctx,
+      w,
+      '七日仙缘 · 轮回纳福',
+      `已累计签到 ${this.save.data.signTotalDays} 天 · 领满七日自动开启新一轮仙缘`
+    );
+
+    const gridTop = 118;
+    const cardGap = 10;
+    const cardW = (w - 36 - cardGap * 2) / 3;
+    const cardH = 118;
+
+    // 第 1 ~ 6 天（2行 × 3列）
+    for (let i = 0; i < 6; i++) {
+      const rw = SEVEN_DAY_REWARDS[i];
+      const row = Math.floor(i / 3);
+      const col = i % 3;
+      const cx = 18 + col * (cardW + cardGap);
+      const cy = gridTop + row * (cardH + cardGap);
+
+      const claimedInCycle =
+        rw.day < curCycleDay || (rw.day === curCycleDay && !canSign);
+      const isTodayTarget = rw.day === curCycleDay && canSign;
+
+      drawRoundedRect(ctx, cx, cy, cardW, cardH, 12);
+      ctx.fillStyle = isTodayTarget
+        ? '#FFF5F2'
+        : claimedInCycle
+          ? 'rgba(221, 209, 188, 0.72)'
+          : 'rgba(250, 246, 238, 0.95)';
+      ctx.fill();
+      ctx.strokeStyle = isTodayTarget ? PALETTE.cinnabar : PALETTE.boardLine;
+      ctx.lineWidth = isTodayTarget ? 2.2 : 1.2;
+      ctx.stroke();
+
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.font = `bold 13px ${SERIF_FONT}`;
+      ctx.fillStyle = isTodayTarget ? PALETTE.cinnabar : PALETTE.inkChar;
+      ctx.fillText(`第 ${rw.day} 天 · ${rw.title}`, cx + cardW / 2, cy + 22, cardW - 10);
+
+      ctx.font = `24px ${BRUSH_FONT}`;
+      ctx.fillStyle = PALETTE.gold;
+      ctx.fillText(`+${rw.cultivation} 修为`, cx + cardW / 2, cy + 58, cardW - 10);
+
+      ctx.font = `bold 11px ${SERIF_FONT}`;
+      ctx.fillStyle = claimedInCycle ? PALETTE.jadeGreen : PALETTE.inkMuted;
+      ctx.fillText(
+        claimedInCycle
+          ? '✓ 已收入囊中'
+          : rw.bonusBrush > 0
+            ? `额外赠灵笔×${rw.bonusBrush}`
+            : '道基精进资粮',
+        cx + cardW / 2,
+        cy + 94,
+        cardW - 10
+      );
+    }
+
+    // 第 7 天鸿蒙大礼横幅大卡
+    const d7 = SEVEN_DAY_REWARDS[6];
+    const d7Y = gridTop + (cardH + cardGap) * 2 + 4;
+    const d7H = 98;
+    const d7Claimed = curCycleDay === 7 && !canSign;
+    const d7Today = curCycleDay === 7 && canSign;
+
+    drawRoundedRect(ctx, 18, d7Y, w - 36, d7H, 14);
+    ctx.fillStyle = d7Today ? '#FFF5F2' : 'rgba(250, 246, 238, 0.96)';
+    ctx.fill();
+    ctx.strokeStyle = PALETTE.cinnabar;
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    const brushImg = this.assets.get('spirit_brush');
+    if (brushImg) {
+      ctx.drawImage(brushImg, 32, d7Y + 17, 64, 64);
+    }
+
+    ctx.textAlign = 'left';
+    ctx.font = `bold 16px ${SERIF_FONT}`;
+    ctx.fillStyle = PALETTE.cinnabar;
+    ctx.fillText(`第 7 天大奖 · ${d7.title}`, 108, d7Y + 28, w - 132);
+
+    ctx.font = `bold 14px sans-serif`;
+    ctx.fillStyle = PALETTE.gold;
+    ctx.fillText(`修为 +${d7.cultivation}  ·  朱砂灵笔 +${d7.bonusBrush}`, 108, d7Y + 54, w - 132);
+
+    ctx.font = `12px ${SERIF_FONT}`;
+    ctx.fillStyle = d7Claimed ? PALETTE.jadeGreen : PALETTE.inkMuted;
+    ctx.fillText(
+      d7Claimed ? '✓ 本轮鸿蒙大奖已领取，明日开启新轮回！' : '满七日必得海量修为与双支改命灵笔',
+      108,
+      d7Y + 78,
+      w - 132
+    );
+
+    // 底部签到主按钮
+    const btnW = Math.min(w - 56, 290);
+    const btnH = 56;
+    const bx = (w - btnW) / 2;
+    const by = d7Y + d7H + 22;
+    this.drawPlaqueButton(
+      ctx,
+      canSign ? 'primary' : 'secondary',
+      bx,
+      by,
+      btnW,
+      btnH,
+      canSign ? '签到纳福' : '今日已纳福',
+      canSign
+        ? `立即领取第 ${curCycleDay} 天仙缘厚礼`
+        : `备用灵笔匣：${this.save.data.bonusBrushPool} 支 · 明日再来`
+    );
+    this.registerButton('btn_claim_signin', bx, by, btnW, btnH, () => {
+      const rw = this.save.claimSevenDaySign();
+      if (rw) {
+        this.sound.playUltimateChord();
+        this.showToast(
+          `签到成功！获赠 ${rw.cultivation} 修为${rw.bonusBrush > 0 ? ` + 灵笔×${rw.bonusBrush}` : ''}`
+        );
+      } else {
+        this.sound.playClick();
+        this.showToast('今日仙缘礼已领，明日零点重置！');
+      }
+    });
+  }
+
+  // ==================== 6. 三大天骄风云排行榜页 ====================
+  private renderLeaderboardScreen(ctx: CanvasRenderingContext2D, w: number, h: number): void {
+    this.drawFullBackground(ctx, 'bg_home', w, h);
+
+    const todayKey = SeededRng.getTodayKey();
+    const board = buildLeaderboard(this.rankTab, {
+      bestMainWave: this.save.data.bestWave,
+      bestEndlessWave: this.save.data.bestEndlessWave,
+      realmIndex: this.save.data.realmIndex,
+      todayDailyWave: this.save.data.dailyBestMap[todayKey] ?? 0
+    });
+
+    this.renderSubpageHeader(
+      ctx,
+      w,
+      '九州天骄 · 风云金榜',
+      `我的排名：第 ${board.playerRank.rank} 名${
+        board.nextTarget
+          ? ` · 距上一名【${board.nextTarget.name}】仅差 ${Math.max(1, board.nextTarget.scoreWave - board.playerRank.scoreWave)} 关`
+          : ' · 已登顶九州第一！'
+      }`
+    );
+
+    // 3 个榜单切换标签
+    const tabs: Array<{ id: LeaderboardTab; label: string }> = [
+      { id: 'endless', label: '万劫无尽榜' },
+      { id: 'realm', label: '仙途境界榜' },
+      { id: 'daily', label: '今日渡劫榜' }
+    ];
+    const tabY = 106;
+    const tabGap = 8;
+    const tabW = (w - 32 - tabGap * 2) / 3;
+    tabs.forEach((t, i) => {
+      const tx = 16 + i * (tabW + tabGap);
+      const active = this.rankTab === t.id;
+      drawRoundedRect(ctx, tx, tabY, tabW, 34, 8);
+      ctx.fillStyle = active ? PALETTE.cinnabar : PALETTE.boardSlotBg;
+      ctx.fill();
+      ctx.strokeStyle = active ? PALETTE.goldBright : PALETTE.boardLine;
+      ctx.stroke();
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.font = `bold 12px ${SERIF_FONT}`;
+      ctx.fillStyle = active ? '#FAF6EE' : PALETTE.inkChar;
+      ctx.fillText(t.label, tx + tabW / 2, tabY + 17);
+      this.registerButton(`rank_tab_${t.id}`, tx, tabY, tabW, 34, () => {
+        this.sound.playClick();
+        this.rankTab = t.id;
+      });
+    });
+
+    // 展示前 8 名 + 若玩家在 8 名开外则固定在最后两行展示上一名与玩家本人！
+    const displayRows = board.list.slice(0, 8);
+    if (!displayRows.some((r) => r.isPlayer)) {
+      if (board.nextTarget && !displayRows.includes(board.nextTarget)) {
+        displayRows[6] = board.nextTarget;
+      }
+      displayRows[7] = board.playerRank;
+    }
+
+    const listTop = 148;
+    const bottomAreaH = 68;
+    const availH = h - listTop - bottomAreaH;
+    const rowH = Math.min(54, Math.floor((availH - 7 * 6) / 8));
+
+    displayRows.forEach((entry, idx) => {
+      const ry = listTop + idx * (rowH + 6);
+      drawRoundedRect(ctx, 16, ry, w - 32, rowH, 9);
+      ctx.fillStyle = entry.isPlayer ? '#FFF5F2' : 'rgba(250, 246, 238, 0.93)';
+      ctx.fill();
+      ctx.strokeStyle = entry.isPlayer
+        ? PALETTE.cinnabar
+        : entry.rank <= 3
+          ? PALETTE.gold
+          : PALETTE.boardLine;
+      ctx.lineWidth = entry.isPlayer || entry.rank <= 3 ? 1.8 : 1;
+      ctx.stroke();
+
+      // 排名徽章
+      const rkX = 34;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.font = `bold 14px sans-serif`;
+      ctx.fillStyle =
+        entry.rank === 1
+          ? '#C83E37'
+          : entry.rank === 2
+            ? '#D97706'
+            : entry.rank === 3
+              ? '#7C3AED'
+              : PALETTE.inkMuted;
+      ctx.fillText(`#${entry.rank}`, rkX, ry + rowH / 2);
+
+      // 境界印
+      drawRoundedRect(ctx, 56, ry + (rowH - 22) / 2, 42, 22, 6);
+      ctx.fillStyle = entry.isPlayer ? PALETTE.cinnabar : PALETTE.inkMountain;
+      ctx.fill();
+      ctx.font = `bold 11px ${SERIF_FONT}`;
+      ctx.fillStyle = '#FAF6EE';
+      ctx.fillText(entry.realmBadge, 77, ry + rowH / 2);
+
+      // 姓名与宗门
+      ctx.textAlign = 'left';
+      ctx.font = `bold 13px ${SERIF_FONT}`;
+      ctx.fillStyle = entry.isPlayer ? PALETTE.cinnabarDark : PALETTE.inkChar;
+      ctx.fillText(
+        `${entry.name} · ${entry.sect}`,
+        106,
+        ry + rowH / 2,
+        w - 205
+      );
+
+      // 右侧层数/关卡成绩
+      ctx.textAlign = 'right';
+      ctx.font = `bold 14px sans-serif`;
+      ctx.fillStyle = PALETTE.cinnabar;
+      ctx.fillText(
+        this.rankTab === 'daily' ? `今日 ${entry.scoreWave} 关` : `${entry.scoreWave} 层`,
+        w - 28,
+        ry + rowH / 2
+      );
+    });
+
+    // 底部双按钮：【立即冲榜挑战】 + 【传书炫耀榜位】
+    const btnY = h - 58;
+    const halfW = (w - 42) / 2;
+    this.drawPlaqueButton(
+      ctx,
+      'primary',
+      16,
+      btnY,
+      halfW,
+      46,
+      this.rankTab === 'daily' ? '冲今日榜' : '冲万劫榜',
+      '立即挑战刷新名次'
+    );
+    this.registerButton('rank_go_fight', 16, btnY, halfW, 46, () => {
+      this.sound.playUltimateChord();
+      this.session.startNewRun(this.rankTab === 'daily' ? 'daily_seed' : 'endless_tower', false, 1);
+      this.screen = 'battle';
+    });
+
+    const shareX = 16 + halfW + 10;
+    this.drawPlaqueButton(ctx, 'secondary', shareX, btnY, halfW, 46, '炫耀名次', '转发邀好友比拼');
+    this.registerButton('rank_share', shareX, btnY, halfW, 46, () => {
+      this.sound.playClick();
+      this.shareCurrentHonor(board.playerRank.rank);
+    });
+  }
+
+  // ==================== 7. 4-Tab 全数值属性速查录 ====================
   private renderCodexScreen(
     ctx: CanvasRenderingContext2D,
     w: number,
@@ -1251,7 +1939,6 @@ export class GameAppRenderer {
       this.drawFullBackground(ctx, 'bg_home', w, h);
     }
 
-    // 顶部栏
     ctx.save();
     ctx.fillStyle = 'rgba(243, 237, 226, 0.96)';
     ctx.fillRect(0, 0, w, 108);
@@ -1281,7 +1968,6 @@ export class GameAppRenderer {
     ctx.fillStyle = PALETTE.inkChar;
     ctx.fillText('属性面板 & 克制速查录', w / 2 + 24, 31);
 
-    // 4 个切换分页按钮
     const tabs: Array<{ id: CodexTab; label: string }> = [
       { id: 'fusion', label: '绝世融合(6)' },
       { id: 'idiom', label: '四字神通(4)' },
@@ -1308,7 +1994,6 @@ export class GameAppRenderer {
       });
     });
 
-    // 内容列表背景托底（战斗内弹层保证 100% 易读）
     if (isBattleOverlay) {
       ctx.fillStyle = 'rgba(243, 237, 226, 0.94)';
       ctx.fillRect(0, 108, w, h - 108);
@@ -1333,7 +2018,6 @@ export class GameAppRenderer {
         ctx.lineWidth = 1.2;
         ctx.stroke();
 
-        // 左侧实时绘制 Lv.2 玉牌预览
         const iconSz = Math.min(54, cardH - 12);
         const surf = this.tileCache.getTileSurface(fCfg.key, 2, iconSz);
         ctx.drawImage(surf, 22, cy + (cardH - iconSz) / 2, iconSz, iconSz);
@@ -1349,7 +2033,6 @@ export class GameAppRenderer {
           w - textX - 22
         );
 
-        // 硬核攻击/攻速/暴击/穿甲面板行
         const atkLv2 = getCharPanelAtk(fCfg.key, 2);
         const atkLv6 = getCharPanelAtk(fCfg.key, 6);
         const aps = fCfg.atkInterval > 0 ? `${(1 / fCfg.atkInterval).toFixed(2)}次/s` : '常驻光环';
@@ -1448,7 +2131,6 @@ export class GameAppRenderer {
         ctx.fillText(statLine, tx, cy + cardH * 0.68, w - tx - 18);
       });
     } else {
-      // Tab 4：五灵相克环 & 10关/50关/100关 Boss 弱点总表
       drawRoundedRect(ctx, 14, startY, w - 28, 108, 10);
       ctx.fillStyle = '#FAF6EE';
       ctx.fill();
@@ -1477,7 +2159,13 @@ export class GameAppRenderer {
       );
 
       const bossList: Array<{
-        sprite: 'boss_bear' | 'boss_fox' | 'boss_tortoise' | 'boss_tiger' | 'boss_demon50' | 'boss_emperor100';
+        sprite:
+          | 'boss_bear'
+          | 'boss_fox'
+          | 'boss_tortoise'
+          | 'boss_tiger'
+          | 'boss_demon50'
+          | 'boss_emperor100';
         title: string;
         weak: string;
         traits: string;
@@ -1508,15 +2196,15 @@ export class GameAppRenderer {
         },
         {
           sprite: 'boss_demon50',
-          title: '第50关大Boss · 赤焰焚天魔尊 [火属]',
+          title: '每50关大Boss · 赤焰焚天魔尊 [火属]',
           weak: '弱【冰】(冰/劫/冰火两重) +50%伤且封死回血!',
           traits: '赤甲50 · 闪避12% · 业火回血(击败送道字+2灵笔)'
         },
         {
           sprite: 'boss_emperor100',
-          title: '第100关终极大Boss · 九幽太古妖皇 [冰属]',
+          title: '每100关终极大Boss · 九幽太古妖皇 [冰属]',
           weak: '弱【雷】(诛仙雷剑/天雷) 必中斩首+50%伤!',
-          traits: '帝威65甲 · 闪避18% · 太古回血(击败百劫飞升!)'
+          traits: '帝威65甲 · 闪避18% · 太古回血(300关飞升仙界!)'
         }
       ];
 
@@ -1556,122 +2244,6 @@ export class GameAppRenderer {
     ctx.restore();
   }
 
-  // ==================== 4. 宗门灵根与仙途道号页 ====================
-  private renderTalentsScreen(ctx: CanvasRenderingContext2D, w: number, h: number): void {
-    this.drawFullBackground(ctx, 'bg_home', w, h);
-    this.renderSubpageHeader(ctx, w, '宗门灵根 · 永久道基', `可用修为：${this.save.data.cultivation}`);
-
-    const startY = 122;
-    const cardH = 102;
-    const gap = 14;
-
-    SECT_TALENTS.forEach((def, idx) => {
-      const cy = startY + idx * (cardH + gap);
-      const lv = this.save.data.talents[def.id] ?? 0;
-      const isMax = lv >= def.maxLevel;
-      const cost = this.save.getTalentUpgradeCost(def);
-      const canBuy = !isMax && this.save.data.cultivation >= cost;
-
-      drawRoundedRect(ctx, 18, cy, w - 36, cardH, 12);
-      ctx.fillStyle = 'rgba(243, 237, 226, 0.94)';
-      ctx.fill();
-      ctx.strokeStyle = PALETTE.boardLine;
-      ctx.lineWidth = 1.5;
-      ctx.stroke();
-
-      const surf = this.tileCache.getTileSurface(
-        def.id === 'jianxin'
-          ? 'jian'
-          : def.id === 'juling'
-            ? 'ju'
-            : def.id === 'hulu'
-              ? 'dun'
-              : 'wildcard_dao',
-        Math.min(6, Math.max(1, Math.ceil((lv + 1) / 2))),
-        66
-      );
-      ctx.drawImage(surf, 30, cy + 18, 66, 66);
-
-      ctx.textAlign = 'left';
-      ctx.textBaseline = 'middle';
-      ctx.font = `bold 17px ${SERIF_FONT}`;
-      ctx.fillStyle = PALETTE.inkChar;
-      ctx.fillText(`${def.name}  Lv.${lv}/${def.maxLevel}`, 108, cy + 34);
-
-      ctx.font = `13px ${SERIF_FONT}`;
-      ctx.fillStyle = PALETTE.inkMuted;
-      ctx.fillText(def.descPerLevel, 108, cy + 64);
-
-      const btnW = 92;
-      const btnH = 42;
-      const bx = w - 30 - btnW;
-      const by = cy + (cardH - btnH) / 2;
-      drawRoundedRect(ctx, bx, by, btnW, btnH, 10);
-      ctx.fillStyle = isMax ? PALETTE.boardSlotLocked : canBuy ? PALETTE.cinnabar : PALETTE.boardSlotBg;
-      ctx.fill();
-      ctx.strokeStyle = PALETTE.boardLine;
-      ctx.stroke();
-
-      ctx.textAlign = 'center';
-      ctx.font = `bold 13px ${SERIF_FONT}`;
-      ctx.fillStyle = canBuy ? '#FAF6EE' : PALETTE.inkChar;
-      ctx.fillText(isMax ? '已圆满' : `${cost} 修为`, bx + btnW / 2, by + btnH / 2);
-
-      this.registerButton(`up_talent_${def.id}`, bx, by, btnW, btnH, () => {
-        if (this.save.upgradeTalent(def.id)) {
-          this.sound.playMerge(false);
-          this.showToast(`【${def.name}】晋升至 Lv.${this.save.data.talents[def.id]}`);
-        } else if (!isMax) {
-          this.showToast('修为不足，闯关结算或每日首登可获修为');
-        }
-      });
-    });
-  }
-
-  private renderAchievementsScreen(ctx: CanvasRenderingContext2D, w: number, h: number): void {
-    this.drawFullBackground(ctx, 'bg_home', w, h);
-    this.renderSubpageHeader(
-      ctx,
-      w,
-      '仙途境界 · 敕封道号',
-      `累计护炉 ${this.save.data.totalRuns} 局 · 最高第 ${this.save.data.bestWave} / 100 关`
-    );
-
-    REALM_TITLES.forEach((r, idx) => {
-      const y = 126 + idx * 78;
-      const unlocked = this.save.data.bestWave >= r.minWave;
-
-      drawRoundedRect(ctx, 20, y, w - 40, 66, 12);
-      ctx.fillStyle = unlocked ? 'rgba(243, 237, 226, 0.95)' : 'rgba(221, 209, 188, 0.55)';
-      ctx.fill();
-      ctx.strokeStyle = unlocked ? PALETTE.gold : PALETTE.boardLine;
-      ctx.lineWidth = unlocked ? 1.8 : 1;
-      ctx.stroke();
-
-      drawRoundedRect(ctx, 32, y + 14, 52, 38, 8);
-      ctx.fillStyle = unlocked ? PALETTE.cinnabar : PALETTE.inkSubtle;
-      ctx.fill();
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.font = `bold 15px ${SERIF_FONT}`;
-      ctx.fillStyle = '#FAF6EE';
-      ctx.fillText(r.badge, 58, y + 33);
-
-      ctx.textAlign = 'left';
-      ctx.font = `bold 16px ${SERIF_FONT}`;
-      ctx.fillStyle = unlocked ? PALETTE.inkChar : PALETTE.inkMuted;
-      ctx.fillText(r.title, 98, y + 24);
-
-      ctx.font = `12px ${SERIF_FONT}`;
-      ctx.fillStyle = PALETTE.inkMuted;
-      ctx.fillText(
-        r.minWave === 0 ? '初入仙门即授道号' : `达成条件：镇守突破第 ${r.minWave} 关`,
-        98,
-        y + 46
-      );
-    });
-  }
-
   private renderSubpageHeader(
     ctx: CanvasRenderingContext2D,
     w: number,
@@ -1679,40 +2251,101 @@ export class GameAppRenderer {
     sub: string
   ): void {
     ctx.save();
-    ctx.fillStyle = 'rgba(243, 237, 226, 0.92)';
-    ctx.fillRect(0, 0, w, 98);
+    ctx.fillStyle = 'rgba(243, 237, 226, 0.94)';
+    ctx.fillRect(0, 0, w, 96);
     ctx.strokeStyle = PALETTE.boardLine;
     ctx.beginPath();
-    ctx.moveTo(0, 98);
-    ctx.lineTo(w, 98);
+    ctx.moveTo(0, 96);
+    ctx.lineTo(w, 96);
     ctx.stroke();
 
-    drawRoundedRect(ctx, 16, 22, 64, 36, 9);
+    drawRoundedRect(ctx, 14, 20, 62, 34, 9);
     ctx.fillStyle = PALETTE.boardSlotBg;
     ctx.fill();
     ctx.strokeStyle = PALETTE.boardLine;
     ctx.stroke();
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.font = `bold 14px ${SERIF_FONT}`;
+    ctx.font = `bold 13px ${SERIF_FONT}`;
     ctx.fillStyle = PALETTE.inkChar;
-    ctx.fillText('◀ 归宗', 48, 40);
-    this.registerButton('btn_back_home', 16, 22, 64, 36, () => {
+    ctx.fillText('◀ 归宗', 45, 37);
+    this.registerButton('btn_back_home', 14, 20, 62, 34, () => {
       this.sound.playClick();
       this.screen = 'home';
     });
 
-    ctx.font = `28px ${BRUSH_FONT}`;
+    ctx.font = `26px ${BRUSH_FONT}`;
     ctx.fillStyle = PALETTE.inkChar;
-    ctx.fillText(title, w / 2 + 18, 38);
+    ctx.fillText(title, w / 2 + 22, 36, w - 104);
 
-    ctx.font = `bold 13px ${SERIF_FONT}`;
+    ctx.font = `bold 12px ${SERIF_FONT}`;
     ctx.fillStyle = PALETTE.gold;
-    ctx.fillText(sub, w / 2 + 18, 72);
+    ctx.fillText(sub, w / 2, 72, w - 28);
     ctx.restore();
   }
 
-  // ==================== 5. 战斗弹窗 ====================
+  // ==================== 8. 【新增】丹炉濒碎 · 道友传书助阵复活弹窗 ====================
+  private renderReviveModal(ctx: CanvasRenderingContext2D, w: number, h: number): void {
+    this.drawModalBackdrop(ctx, w, h);
+    const mw = w - 36;
+    const mh = 310;
+    const mx = 18;
+    const my = (h - mh) / 2;
+    this.drawScrollPanel(ctx, mx, my, mw, mh, '丹炉濒碎 · 逆天续命');
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = `bold 15px ${SERIF_FONT}`;
+    ctx.fillStyle = PALETTE.cinnabar;
+    ctx.fillText(`当前已闯至第 ${this.session.wave} 关，岂能功亏一篑！`, w / 2, my + 88, mw - 32);
+
+    ctx.font = `13px ${SERIF_FONT}`;
+    ctx.fillStyle = PALETTE.inkChar;
+    ctx.fillText('唤道友助阵可立即：震退清场 + 丹炉回血60% + 赐【道】字！', w / 2, my + 120, mw - 32);
+
+    const b1Y = my + 154;
+    const useVideo = this.adManager.isEnabled();
+    this.drawPlaqueButton(
+      ctx,
+      'primary',
+      mx + 22,
+      b1Y,
+      mw - 44,
+      58,
+      useVideo ? '观仙影 · 逆天续命' : '传书道友 · 助阵复活',
+      '每局限 1 次 · 满血重振丹阵再战'
+    );
+    this.registerButton('btn_revive_confirm', mx + 22, b1Y, mw - 44, 58, async () => {
+      this.sound.playClick();
+      if (useVideo) {
+        await this.adManager.reward('REVIVE_FURNACE', () => {
+          this.session.executeRevive();
+        });
+      } else {
+        await this.platform.shareContent({
+          title: `我在《汉字修仙》第 ${this.session.wave} 关渡劫告急，速来助我护住仙炉！`,
+          query: `revive=${this.session.wave}`
+        });
+        this.session.executeRevive();
+      }
+    });
+
+    const b2Y = b1Y + 70;
+    drawRoundedRect(ctx, w / 2 - 80, b2Y, 160, 36, 18);
+    ctx.fillStyle = PALETTE.boardSlotBg;
+    ctx.fill();
+    ctx.strokeStyle = PALETTE.boardLine;
+    ctx.stroke();
+    ctx.font = `bold 13px ${SERIF_FONT}`;
+    ctx.fillStyle = PALETTE.inkMuted;
+    ctx.fillText('坦然兵解 · 结算修为', w / 2, b2Y + 18);
+    this.registerButton('btn_revive_decline', w / 2 - 80, b2Y, 160, 36, () => {
+      this.sound.playClick();
+      this.session.declineReviveAndFinish();
+    });
+  }
+
+  // ==================== 9. 其余战斗弹窗 ====================
   private renderRelicModal(ctx: CanvasRenderingContext2D, w: number, h: number): void {
     const choices = this.session.pendingRelicChoices!;
     this.drawModalBackdrop(ctx, w, h);
@@ -1855,7 +2488,7 @@ export class GameAppRenderer {
     );
     this.registerButton('pause_replay_tut', mx + 24, b2Y, mw - 48, 48, () => {
       this.sound.playClick();
-      this.session.startNewRun('defense', true);
+      this.session.startNewRun('defense', true, 1);
     });
 
     const b3Y = b2Y + 60;
@@ -1877,7 +2510,6 @@ export class GameAppRenderer {
     });
   }
 
-  /** 首次游玩 4 步手把手交互式仙师指点引导层 */
   private renderTutorialOverlay(ctx: CanvasRenderingContext2D, w: number, _h: number): void {
     const step = this.session.tutorialStep;
     if (step <= 0) return;
@@ -1885,7 +2517,6 @@ export class GameAppRenderer {
     ctx.save();
     const pulse = 0.5 + 0.5 * Math.sin(this.animTime * 5.5);
 
-    // 1. 演武场上方绘制【仙师传道卷轴卡片】（不挡下方棋盘与按钮操作！）
     const cardX = 14;
     const cardY = this.arenaRect.y + 6;
     const cardW = w - 28;
@@ -1903,7 +2534,6 @@ export class GameAppRenderer {
     ctx.lineWidth = 1;
     ctx.stroke();
 
-    // 右上角【跳过指引】小按钮
     const skipW = 64;
     const skipH = 24;
     const skipX = cardX + cardW - skipW - 10;
@@ -1948,7 +2578,6 @@ export class GameAppRenderer {
         18
       );
 
-      // 高亮呼吸框围绕【聚灵抽字】按钮 + 动态箭头
       const sr = this.summonRect;
       drawRoundedRect(ctx, sr.x - 4, sr.y - 4, sr.w + 8, sr.h + 8, 14);
       ctx.strokeStyle = PALETTE.goldBright;
@@ -1997,11 +2626,25 @@ export class GameAppRenderer {
       }
     } else if (step === 4) {
       ctx.font = `11.5px ${SERIF_FONT}`;
-      ctx.fillText('① 废字拖入右下【熔炉】返80%灵石，满5次送万能升阶【道】字；', cardX + 14, cardY + 45, cardW - 28);
-      ctx.fillText('② 凑齐指定四字自动放全屏神通，左下【灵笔】可定向三选一改字；', cardX + 14, cardY + 65, cardW - 28);
-      ctx.fillText('③ 五灵相克(+50%伤)，随时点左下【属性速查】看配方与妖王弱点！', cardX + 14, cardY + 85, cardW - 28);
+      ctx.fillText(
+        '① 废字拖入右下【熔炉】返80%灵石，满5次送万能升阶【道】字；',
+        cardX + 14,
+        cardY + 45,
+        cardW - 28
+      );
+      ctx.fillText(
+        '② 凑齐指定四字自动放全屏神通，左下【灵笔】可定向三选一改字；',
+        cardX + 14,
+        cardY + 65,
+        cardW - 28
+      );
+      ctx.fillText(
+        '③ 五灵相克(+50%伤)，随时点左下【属性速查】看配方与妖王弱点！',
+        cardX + 14,
+        cardY + 85,
+        cardW - 28
+      );
 
-      // 高亮左下与右下功能槽
       for (const r of [this.brushBoxRect, this.meltRect]) {
         drawRoundedRect(ctx, r.x - 3, r.y - 3, r.w + 6, r.h + 6, 13);
         ctx.strokeStyle = PALETTE.goldBright;
@@ -2009,7 +2652,6 @@ export class GameAppRenderer {
         ctx.stroke();
       }
 
-      // 出师领奖按钮
       const okW = 228;
       const okH = 34;
       const okX = (w - okW) / 2;
@@ -2069,7 +2711,6 @@ export class GameAppRenderer {
     ctx.stroke();
     ctx.setLineDash([]);
 
-    // 终点小三角箭头
     ctx.fillStyle = color;
     ctx.beginPath();
     ctx.moveTo(tx, ty - 6);
@@ -2078,7 +2719,6 @@ export class GameAppRenderer {
     ctx.closePath();
     ctx.fill();
 
-    // 弧顶提示小胶囊
     const lw = label.length * 12 + 18;
     drawRoundedRect(ctx, midX - lw / 2, midY - 22, lw, 20, 10);
     ctx.fillStyle = color;
@@ -2094,7 +2734,7 @@ export class GameAppRenderer {
   private renderSettlementModal(ctx: CanvasRenderingContext2D, w: number, h: number): void {
     this.drawModalBackdrop(ctx, w, h);
     const mw = w - 34;
-    const mh = 390;
+    const mh = 396;
     const mx = 17;
     const my = (h - mh) / 2;
     this.drawScrollPanel(
@@ -2103,33 +2743,39 @@ export class GameAppRenderer {
       my,
       mw,
       mh,
-      this.session.victory ? '百劫飞升 · 功德圆满' : '渡劫战报 · 道基永存'
+      this.session.victory ? '破界飞升 · 功德圆满' : '渡劫战报 · 道基永存'
     );
 
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.font = `48px ${BRUSH_FONT}`;
+    ctx.font = `46px ${BRUSH_FONT}`;
     ctx.fillStyle = PALETTE.cinnabar;
-    ctx.fillText(`镇守第 ${this.session.wave} 关`, w / 2, my + 104);
+    ctx.fillText(
+      this.session.mode === 'endless_tower'
+        ? `无尽天梯第 ${this.session.wave} 层`
+        : `镇守第 ${this.session.wave} 关`,
+      w / 2,
+      my + 102
+    );
 
     ctx.font = `bold 15px ${SERIF_FONT}`;
     ctx.fillStyle = PALETTE.inkChar;
-    ctx.fillText(`结算获赠修为：+${this.session.earnedCultivation}`, w / 2, my + 148);
+    ctx.fillText(`结算获赠修为：+${this.session.earnedCultivation}`, w / 2, my + 146);
 
     ctx.font = `13px ${SERIF_FONT}`;
     ctx.fillStyle = PALETTE.inkMuted;
-    ctx.fillText(this.session.endSummaryText, w / 2, my + 176);
+    ctx.fillText(this.session.endSummaryText, w / 2, my + 174);
 
     if (this.session.almostIdiomHint) {
-      drawRoundedRect(ctx, mx + 20, my + 196, mw - 40, 32, 8);
+      drawRoundedRect(ctx, mx + 20, my + 194, mw - 40, 32, 8);
       ctx.fillStyle = 'rgba(201, 138, 43, 0.16)';
       ctx.fill();
       ctx.font = `bold 12px ${SERIF_FONT}`;
       ctx.fillStyle = PALETTE.cinnabarDark;
-      ctx.fillText(this.session.almostIdiomHint, w / 2, my + 212);
+      ctx.fillText(this.session.almostIdiomHint, w / 2, my + 210, mw - 52);
     }
 
-    let btnY = my + 244;
+    let btnY = my + 242;
     if (this.session.victory && !this.session.endlessMode) {
       this.drawPlaqueButton(
         ctx,
@@ -2138,8 +2784,8 @@ export class GameAppRenderer {
         btnY,
         mw - 48,
         52,
-        '踏入无尽仙劫',
-        '保留当前神阵冲击第 101+ 关'
+        '飞升仙界继续闯关',
+        '保留当前神阵冲击第 301+ 仙界关'
       );
       this.registerButton('end_go_endless', mx + 24, btnY, mw - 48, 52, () => {
         this.sound.playUltimateChord();
@@ -2147,6 +2793,10 @@ export class GameAppRenderer {
       });
       btnY += 60;
     } else {
+      const nextStart =
+        this.session.mode === 'defense' && this.useChapterSkip
+          ? this.save.getUnlockedChapterStartWave()
+          : 1;
       this.drawPlaqueButton(
         ctx,
         'primary',
@@ -2155,11 +2805,11 @@ export class GameAppRenderer {
         mw - 48,
         52,
         '重整丹阵 · 再战',
-        '携新修为再度下山'
+        nextStart > 1 ? `从第 ${nextStart} 关传送阵再度出发` : '携新修为再度冲击榜单'
       );
       this.registerButton('end_retry', mx + 24, btnY, mw - 48, 52, () => {
         this.sound.playUltimateChord();
-        this.session.startNewRun(this.session.mode);
+        this.session.startNewRun(this.session.mode, false, nextStart);
       });
       btnY += 60;
     }
@@ -2172,14 +2822,14 @@ export class GameAppRenderer {
     });
 
     const backX = mx + 24 + halfW + 10;
-    this.drawPlaqueButton(ctx, 'secondary', backX, btnY, halfW, 48, '归返山门', '升级宗门灵根');
+    this.drawPlaqueButton(ctx, 'secondary', backX, btnY, halfW, 48, '归返山门', '升道基/看榜单');
     this.registerButton('end_back_home', backX, btnY, halfW, 48, () => {
       this.sound.playClick();
       this.screen = 'home';
     });
   }
 
-  // ==================== 6. 通用绘制与输入交互 ====================
+  // ==================== 10. 通用绘制与输入 ====================
   private drawFullBackground(
     ctx: CanvasRenderingContext2D,
     key: 'bg_home' | 'bg_battle' | 'bg_pvp',
@@ -2228,7 +2878,7 @@ export class GameAppRenderer {
     ctx.textBaseline = 'middle';
     const isPrimary = variant === 'primary';
     const safeMaxW = w * (isPrimary ? 0.68 : 0.8);
-    const mainFont = Math.min(Math.round(h * (subtitle ? 0.36 : 0.46)), 25);
+    const mainFont = Math.min(Math.round(h * (subtitle ? 0.36 : 0.46)), 24);
 
     ctx.font = `${mainFont}px ${BRUSH_FONT}`;
     if (isPrimary) {
@@ -2242,7 +2892,7 @@ export class GameAppRenderer {
     ctx.fillText(title, x + w / 2, y + h * (subtitle ? 0.39 : 0.51), safeMaxW);
 
     if (subtitle) {
-      ctx.font = `bold ${Math.min(12, Math.max(10, Math.round(h * 0.155)))}px ${SERIF_FONT}`;
+      ctx.font = `bold ${Math.min(11.5, Math.max(9.5, Math.round(h * 0.155)))}px ${SERIF_FONT}`;
       ctx.fillStyle = isPrimary ? '#FCE6B4' : PALETTE.inkMuted;
       ctx.fillText(subtitle, x + w / 2, y + h * 0.66, safeMaxW);
     }
@@ -2250,7 +2900,7 @@ export class GameAppRenderer {
   }
 
   private drawModalBackdrop(ctx: CanvasRenderingContext2D, w: number, h: number): void {
-    ctx.fillStyle = 'rgba(24, 20, 17, 0.58)';
+    ctx.fillStyle = 'rgba(24, 20, 17, 0.6)';
     ctx.fillRect(0, 0, w, h);
   }
 
@@ -2311,11 +2961,13 @@ export class GameAppRenderer {
 
   private async shareBattleReport(): Promise<void> {
     if (!FEATURE_FLAGS.enableShare) return;
-    const posterCanvas = this.posterRenderer.renderPoster(this.session, this.save.data.bestWave);
+    const posterCanvas = this.posterRenderer.renderPoster(this.session, this.save.data.realmIndex);
     const title =
       this.session.mode === 'daily_seed'
         ? `今日渡劫我守到第 ${this.session.wave} 关，同样的字牌你能过几关？`
-        : `五灵成阵！我在《汉字修仙》镇守至第 ${this.session.wave} 关！`;
+        : this.session.mode === 'endless_tower'
+          ? `万劫无尽榜我冲到了第 ${this.session.wave} 层！敢来破我的记录吗？`
+          : `十八重仙途！我在《汉字修仙》镇守至第 ${this.session.wave} 关！`;
     await this.platform.shareContent({
       title,
       query: `mode=${this.session.mode}`,
@@ -2334,19 +2986,20 @@ export class GameAppRenderer {
     );
   }
 
-  private async shareCurrentHonor(): Promise<void> {
+  private async shareCurrentHonor(rankNum?: number): Promise<void> {
     if (!FEATURE_FLAGS.enableShare) return;
-    const realm = getRealmByBestWave(this.save.data.bestWave);
+    const realm = getRealmStage(this.save.data.realmIndex);
+    const rankStr = rankNum ? `位列九州风云榜第 ${rankNum} 名，` : '';
     await this.platform.shareContent({
-      title: `吾已修成【${realm.title}】，邀道友共闯百关天劫！`
+      title: `吾已修成【${realm.title}】，${rankStr}邀道友共闯十八重仙劫！`
     });
     this.telemetry.track('share_and_retention', {
-      scene: 'home_invite',
-      bestWave: this.save.data.bestWave
+      scene: 'home_or_rank_invite',
+      bestWave: this.save.getHighestWaveOverall()
     });
     this.showToast(
       this.platform.platformName === 'web'
-        ? '邀友口令已复制，可发送给好友同修！'
+        ? '天骄战绩口令已复制，可发送给好友比拼！'
         : '已唤起道友传书'
     );
   }
@@ -2366,7 +3019,8 @@ export class GameAppRenderer {
     const modalBlocking =
       this.screen === 'battle' &&
       Boolean(
-        this.session.pendingRelicChoices ||
+        this.session.pendingRevivePrompt ||
+          this.session.pendingRelicChoices ||
           this.session.brushChoices ||
           this.inBattleGuideOpen ||
           this.session.paused ||
@@ -2416,7 +3070,6 @@ export class GameAppRenderer {
     this.draggingCell = null;
     this.hoverCell = null;
 
-    // 轻点未拖动：仅选中该字块在上方属性栏查看完整实时面板
     if (Math.hypot(px - this.dragStartPos.x, py - this.dragStartPos.y) < 8) {
       this.hoverMelt = false;
       this.session.inspectedCell = from;

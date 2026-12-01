@@ -4,9 +4,21 @@
 
 export type FactionId = 'player' | 'enemy';
 
-export type GameMode = 'defense' | 'daily_seed' | 'pvp_duel' | 'taihuang_num';
+export type GameMode =
+  | 'defense'
+  | 'endless_tower'
+  | 'daily_seed'
+  | 'pvp_duel'
+  | 'taihuang_num';
 
-export type AppScreen = 'home' | 'battle' | 'talents' | 'codex' | 'achievements';
+export type AppScreen =
+  | 'home'
+  | 'battle'
+  | 'talents'
+  | 'codex'
+  | 'achievements'
+  | 'signin'
+  | 'leaderboard';
 
 export type CharKind = 'basic' | 'fusion' | 'wildcard';
 

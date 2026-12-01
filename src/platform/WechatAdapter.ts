@@ -114,6 +114,21 @@ export class WechatAdapter implements IPlatformAdapter {
     }
   }
 
+  reportCloudRank(endlessWave: number, realmIndex: number, dailyWave: number): void {
+    if (typeof wx === 'undefined' || !wx.setUserCloudStorage) return;
+    try {
+      wx.setUserCloudStorage({
+        KVDataList: [
+          { key: 'endless_wave', value: String(endlessWave) },
+          { key: 'realm_index', value: String(realmIndex) },
+          { key: 'daily_wave', value: String(dailyWave) }
+        ]
+      });
+    } catch {
+      // ignore
+    }
+  }
+
   async showRewardedVideoAd(adUnitId: string): Promise<boolean> {
     if (typeof wx === 'undefined' || !wx.createRewardedVideoAd || !adUnitId) return false;
     return new Promise((resolve) => {

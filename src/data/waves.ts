@@ -384,14 +384,17 @@ export function getWaveDefinition(wave: number): WaveDefinition {
 
   return {
     wave,
-    title: wave > 100 ? `无尽仙劫 · 第 ${wave} 关` : `第 ${wave} / 100 关`,
+    title:
+      wave <= 300
+        ? `凡界天劫 · 第 ${wave} 关`
+        : `仙界无尽 · 第 ${wave} 重天`,
     waveElementHint:
       wave <= 5
         ? `妖潮属性：${ELEMENT_META[waveElem].short} · 合成升阶备战第10关妖将`
-        : `本波主属【${ELEMENT_META[waveElem].short}】· ${getWeaknessHint(waveElem)}`,
+        : `本关主属【${ELEMENT_META[waveElem].short}】· ${getWeaknessHint(waveElem)}`,
     isBossWave: false,
     bossRank: 'none',
-    spawnInterval: Math.max(0.4, 1.05 - wave * 0.008),
+    spawnInterval: Math.max(0.36, 1.04 - Math.min(60, wave) * 0.009),
     groups
   };
 }

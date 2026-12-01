@@ -2,7 +2,7 @@ import { BattleSession } from '../core/BattleSession';
 import { SeededRng } from '../core/rng';
 import { ALL_CHARS_MAP } from '../data/chars';
 import { PALETTE } from '../data/palette';
-import { getRealmByBestWave } from '../data/talents';
+import { getRealmStage } from '../data/talents';
 import { IPlatformAdapter } from '../platform/IPlatformAdapter';
 import { AssetLoader } from './AssetLoader';
 import { BRUSH_FONT, drawRoundedRect, SERIF_FONT, TileCache } from './TileCache';
@@ -17,7 +17,7 @@ export class PosterRenderer {
     private readonly tileCache: TileCache
   ) {}
 
-  renderPoster(session: BattleSession, bestWaveOverall: number): any {
+  renderPoster(session: BattleSession, realmIndex: number): any {
     const w = 600;
     const h = 820;
     const { canvas, ctx } = this.platform.createOffscreenSurface(w, h);
@@ -64,7 +64,7 @@ export class PosterRenderer {
     ctx.fillText(subTag, w / 2, 182);
 
     // 3. 核心战绩大数字与境界道号印
-    const realm = getRealmByBestWave(Math.max(bestWaveOverall, session.wave));
+    const realm = getRealmStage(realmIndex);
     drawRoundedRect(ctx, 64, 214, w - 128, 156, 14);
     ctx.fillStyle = 'rgba(221, 209, 188, 0.55)';
     ctx.fill();
