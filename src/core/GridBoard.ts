@@ -193,6 +193,10 @@ export class GridBoard {
     return mergedPairs;
   }
 
+  clearUndoBackup(): void {
+    this.undoBackup = null;
+  }
+
   canUndoAutoMerge(nowMs = performance.now()): boolean {
     if (!this.undoBackup) return false;
     if (nowMs > this.undoBackup.expiresAt) {

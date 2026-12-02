@@ -213,30 +213,35 @@ export class PvpDuelSession {
     if (preBuffs.hasUnlockGrid) {
       this.playerBoard.unlockNextCells(25);
     }
-    // 主殿厚血设计（叠加护炉根百分比成长），支撑前中后期完整攻防拉锯与老祖出关戏剧冲突！
+    // 主殿厚血设计（叠加境界仙躯增幅 + 护炉根百分比成长），确保 1~1500 阶全程攻防拉锯，绝不被高阶小兵 1 刀秒杀！
+    const realmBodyScale = 1 + myRealmIdx * 0.45 + Math.pow(myRealmIdx, 1.85) * 0.12;
     const myMainHp = Math.round(
-      (260 + tal.hulu * 24 + myRealm.hpBonusFlat * 1.4) * (1 + tal.hulu * 0.025) * 1.15
+      (280 + tal.hulu * 28 + myRealm.hpBonusFlat * 1.6) * (1 + tal.hulu * 0.03) * realmBodyScale
     );
     this.playerFurnace.reset(myMainHp, preBuffs.extraAegis);
     if (preBuffs.hasFurnacePill) {
       this.playerFurnace.addShield(Math.round(myMainHp * 0.55));
     }
 
-    // 敌方主殿血量随 1~1500 阶由简入难平滑抬升
+    // 敌方主殿血量随 1~1500 阶由简入难平滑抬升（与我方 18 重境界 + 道基同频）
     const stageCurve =
       this.stage <= 25
         ? 180 + this.stage * 22
-        : 730 + (this.stage - 25) * 42 + Math.pow(this.stage, 1.48) * 6;
+        : 730 + (this.stage - 25) * 55 + Math.pow(this.stage - 25, 1.52) * 8;
     const bossHpMult =
       this.stage % 100 === 0 ? 2.1 : this.stage % 50 === 0 ? 1.7 : this.isBossStage ? 1.35 : 1.0;
     this.enemyFurnace.reset(Math.round(stageCurve * bossHpMult));
     this.enemyFurnace.goldenBodyAvailable = false;
 
     // 初始化双方左/右【诛邪飞剑外塔】
-    const playerTowerHp = Math.round((130 + myRealm.hpBonusFlat * 0.55) * (1 + tal.jianta * 0.08));
-    const playerTowerAtk = Math.round((18 + myRealmIdx * 8) * (1 + tal.jianta * 0.08));
+    const playerTowerHp = Math.round(
+      (140 + myRealm.hpBonusFlat * 0.65) * (1 + tal.jianta * 0.08) * realmBodyScale
+    );
+    const playerTowerAtk = Math.round(
+      (18 + myRealmIdx * 10) * (1 + myRealm.atkBonusRatio * 0.45) * (1 + tal.jianta * 0.08)
+    );
     const enemyTowerHp = Math.round(stageCurve * 0.42);
-    const enemyTowerAtk = Math.round(14 + this.stage * 2.4);
+    const enemyTowerAtk = Math.round(14 + this.stage * 1.45);
 
     this.outerTowers = [
       {
@@ -514,9 +519,18 @@ export class PvpDuelSession {
 
   meltCellTile(cell: BoardCell): boolean {
     if (!cell.tile) return false;
+    // 接入丹火根道基加成，并硬封顶 0.90 杜绝刷灵石漏洞
+    const refundRatio = Math.min(
+      0.9,
+      BALANCE_CONSTANTS.MELT_REFUND_RATIO + this.save.data.talents.danhuo * 0.008
+    );
+    const prevDrawCost = Math.max(
+      BALANCE_CONSTANTS.DRAW_COST_BASE,
+      this.getCurrentDrawCost() - BALANCE_CONSTANTS.DRAW_COST_STEP
+    );
     const refund = Math.max(
       14,
-      Math.round(this.getCurrentDrawCost() * Math.pow(1.55, cell.tile.tier - 1) * 0.82)
+      Math.floor(prevDrawCost * Math.pow(1.55, cell.tile.tier - 1) * refundRatio)
     );
     cell.tile = null;
     this.spiritStones += refund;
@@ -543,7 +557,9 @@ export class PvpDuelSession {
   }
 
   openBrushOnCell(cell: BoardCell): boolean {
-    if (this.brushCount <= 0 || !cell.tile || cell.tile.charKey === 'wildcard_dao') return false;
+    if (this.brushCount <= 0 || !cell.tile) return false;
+    const cfg = ALL_CHARS_MAP[cell.tile.charKey];
+    if (!cfg || cfg.kind === 'wildcard' || cfg.kind === 'fusion') return false;
     this.brushTargetCell = cell;
     this.brushChoices = buildSmartBrushChoices(
       cell.tile,
@@ -1042,12 +1058,14 @@ export class PvpDuelSession {
     const realm = getRealmStage(this.save.data.realmIndex);
     const jindiBonus = 1 + this.save.data.talents.jindi * 0.09;
 
+    const realmIdx = this.save.data.realmIndex;
+    const realmBodyScale = 1 + realmIdx * 0.45 + Math.pow(realmIdx, 1.85) * 0.12;
     const hp = isPlayer
-      ? Math.round((520 + realm.hpBonusFlat * 1.8) * jindiBonus)
-      : Math.round(this.enemyFurnace.maxHp * 0.58);
+      ? Math.round((560 + realm.hpBonusFlat * 2.0) * jindiBonus * realmBodyScale)
+      : Math.round(this.enemyFurnace.maxHp * 0.52);
     const atk = isPlayer
-      ? Math.round(62 * (1 + realm.atkBonusRatio) * jindiBonus)
-      : Math.round(36 + this.stage * 5.2);
+      ? Math.round(68 * (1 + realm.atkBonusRatio) * jindiBonus)
+      : Math.round(32 + this.stage * 2.6);
 
     // 震退敌军并鼓舞本宗弟子！
     for (const f of this.fighters) {
@@ -1331,11 +1349,11 @@ export class PvpDuelSession {
 
     if (this.enemyBoardFreezeTimer > 0) return;
 
-    // 敌宗按阶段难度曲线派兵（1~15阶温柔教学，高阶稳步增强）
+    // 敌宗按 1~1500 阶平滑难度曲线派兵（与玩家境界+道基+Lv.9字块同频，杜绝高阶小兵血攻反超主殿 1 刀秒杀）
     const enemyMult =
       this.stage <= 15
         ? 0.68 + this.stage * 0.05
-        : 1.45 + (this.stage - 15) * 0.11 + Math.pow(this.stage, 1.22) * 0.03;
+        : 1.45 + (this.stage - 15) * 0.025 + Math.pow(this.stage - 15, 1.08) * 0.008;
 
     this.enemyTiles.forEach((t, idx) => {
       if (!t) return;
@@ -1782,15 +1800,20 @@ export class PvpDuelSession {
   }
 
   private castActiveIdioms(): void {
-    const yanchuMult = 1 + this.save.data.talents.yanchu * 0.08;
+    const realm = getRealmStage(this.save.data.realmIndex);
+    const tal = this.save.data.talents;
+    const yanchuMult = 1 + tal.yanchu * 0.08;
+    const globalAtkMult =
+      (1 + realm.atkBonusRatio) * (1 + tal.jianxin * 0.03) * (1 + this.temperLevel * 0.18);
     let boardAtk = 50;
     for (const c of this.playerBoard.cells) {
       if (c.tile && ALL_CHARS_MAP[c.tile.charKey]) {
-        boardAtk += getCharPanelAtk(c.tile.charKey, c.tile.tier);
+        boardAtk += getCharPanelAtk(c.tile.charKey, c.tile.tier) * globalAtkMult;
       }
     }
     for (const idm of this.activeIdioms.slice(0, BALANCE_CONSTANTS.IDIOM_MAX_ACTIVE)) {
       this.sound.playUltimateChord();
+      this.save.addBountyProgress('idiom_trigger', 1);
       if (idm.id === 'tong_qiang_tie_bi') {
         this.playerFurnace.healByMaxRatio(0.2);
         this.playerFurnace.addShield(Math.round(this.playerFurnace.maxHp * 0.25));

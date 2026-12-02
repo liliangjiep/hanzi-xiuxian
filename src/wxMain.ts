@@ -14,7 +14,33 @@ async function bootstrapWechat(): Promise<void> {
   const sysInfo = wx.getSystemInfoSync();
   const logicalW = sysInfo.windowWidth;
   const logicalH = sysInfo.windowHeight;
-  const dpr = Math.min(sysInfo.pixelRatio || 2, 2.5);
+  // 控制真机显存占用：DPR 上限锁定 2.0，兼顾清晰度与 iOS 闪退防护
+  const dpr = Math.min(sysInfo.pixelRatio || 2, 2.0);
+
+  // 计算全面屏安全区与右上角微信胶囊按钮避让区域
+  let safeTop = typeof sysInfo.statusBarHeight === 'number' ? sysInfo.statusBarHeight : 20;
+  let safeBottom = 0;
+  if (sysInfo.safeArea) {
+    if (typeof sysInfo.safeArea.top === 'number') {
+      safeTop = Math.max(safeTop, sysInfo.safeArea.top);
+    }
+    if (typeof sysInfo.safeArea.bottom === 'number') {
+      safeBottom = Math.max(0, logicalH - sysInfo.safeArea.bottom);
+    }
+  }
+  let capsuleLeft = logicalW - 96;
+  let capsuleBottom = safeTop + 36;
+  if (typeof wx.getMenuButtonBoundingClientRect === 'function') {
+    try {
+      const menuRect = wx.getMenuButtonBoundingClientRect();
+      if (menuRect && menuRect.width > 0 && menuRect.height > 0) {
+        capsuleLeft = Math.min(capsuleLeft, menuRect.left - 8);
+        capsuleBottom = Math.max(capsuleBottom, menuRect.bottom + 6);
+      }
+    } catch {
+      // 部分模拟器或基础库不可用时使用默认避让区
+    }
+  }
 
   const canvas = wx.createCanvas();
   if (typeof GameGlobal !== 'undefined') {
@@ -36,6 +62,26 @@ async function bootstrapWechat(): Promise<void> {
   const adManager = new AdManager(platform);
   const session = new BattleSession(save, sound, telemetry);
   const app = new GameAppRenderer(platform, assets, save, sound, telemetry, adManager, session);
+  app.setSafeArea({
+    top: safeTop,
+    bottom: safeBottom,
+    capsuleLeft,
+    capsuleBottom
+  });
+
+  // 监听微信真机内存告警，及时释放字块离屏缓存与瞬时特效池
+  if (typeof wx.onMemoryWarning === 'function') {
+    wx.onMemoryWarning(() => {
+      app.handleMemoryWarning();
+      if (typeof wx.triggerGC === 'function') {
+        try {
+          wx.triggerGC();
+        } catch {
+          // 忽略 GC 异常
+        }
+      }
+    });
+  }
 
   // 启动后异步拉取微信云开发存档（清缓存或换手机重进时无感恢复仙籍，不阻塞首屏启动）
   void save.syncFromCloudOnBoot((msg, muted) => {

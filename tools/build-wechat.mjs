@@ -16,7 +16,7 @@ await build({
   outfile: 'minigame/game.js',
   bundle: true,
   platform: 'browser',
-  target: 'es2020',
+  target: 'es2017',
   format: 'iife',
   minify: true
 });
@@ -75,8 +75,7 @@ fs.writeFileSync(
   projectCfgPath,
   JSON.stringify(
     {
-      description: '汉字修仙：护炉成仙',
-      cloudfunctionRoot: 'cloudfunctions/',
+      description: '汉字修仙',
       packOptions: {
         ignore: [{ type: 'folder', value: 'cloudfunctions' }]
       },

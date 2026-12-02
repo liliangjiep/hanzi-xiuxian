@@ -81,7 +81,7 @@ export class WebAdapter implements IPlatformAdapter {
     }
     if (navigator.clipboard) {
       try {
-        await navigator.clipboard.writeText(`${payload.title} ——《汉字修仙：护炉成仙》`);
+        await navigator.clipboard.writeText(`${payload.title} ——《汉字修仙》`);
       } catch {
         // ignore
       }

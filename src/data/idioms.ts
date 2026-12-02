@@ -23,8 +23,8 @@ export const IDIOMS: IdiomConfig[] = [
     atkScalePercent: 360,
     flatBaseDmg: 150,
     cooldownSec: 15,
-    counterTip: '【玄冰系】克制第50关【火】系赤焰魔尊额外+50%伤，全屏强冻2.2秒',
-    desc: '冰火对撞全屏强冻 2.2 秒，造成 360%全队总攻 + 150×波次 破甲融化伤！',
+    counterTip: '【玄冰系】克制第50关【火】系赤焰魔尊额外+50%伤，全屏强冻1.8秒',
+    desc: '冰火对撞全屏强冻 1.8 秒，造成 360%全队总攻 + 150×波次 破甲融化伤！',
     accentColor: '#2F6FD0'
   },
   {
@@ -48,7 +48,7 @@ export const IDIOMS: IdiomConfig[] = [
     flatBaseDmg: 120,
     cooldownSec: 15,
     counterTip: '【天雷财运】直得(220+波次×18)灵石+随机2字升1级，落雷克制【冰】系+50%',
-    desc: '直得高额灵石 + 随机2枚低阶字升1级，并降下 320%全队总攻必中财运天雷！',
+    desc: '直得高额灵石 + 随机2枚低阶字升1级，并降下 260%全队总攻必中财运天雷！',
     accentColor: '#D97706'
   }
 ];

@@ -14,8 +14,8 @@ export const FEATURE_FLAGS = {
   enablePvpMode: true,
   /** 模式三（太荒灵数召唤塔防）已全面启用 */
   enableTaihuangMode: true,
-  /** 微信云开发（CloudBase）自动云存档与跨设备防丢档开关 */
-  enableCloudSync: true
+  /** V1 先关闭微信云开发（0成本纯本地存档，二期开通套餐后改回 true 即可一键启用） */
+  enableCloudSync: false
 };
 
 /**
@@ -25,7 +25,7 @@ export const FEATURE_FLAGS = {
  * - wechatAppId 留空时保留 minigame/project.config.json 中已配置的 AppID。
  */
 export const CLOUD_CONFIG = {
-  wechatAppId: '',
+  wechatAppId: 'wxfed11bea276b9665',
   cloudEnvId: '',
   collectionName: 'hx_player_saves',
   cloudFunctionName: 'hxSyncSave',

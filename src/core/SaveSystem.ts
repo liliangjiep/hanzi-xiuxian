@@ -572,7 +572,7 @@ export class SaveSystem {
   getUnlockedChapterStartWave(): number {
     const tens = Math.floor(this.data.bestWave / 10) * 10;
     if (tens < 10) return 1;
-    return tens + 1;
+    return Math.min(1500, tens + 1);
   }
 
   canSignToday(): boolean {
@@ -887,11 +887,6 @@ export class SaveSystem {
     const list = kind === 'char' ? this.data.unlockedChars : this.data.unlockedIdioms;
     if (!list.includes(key)) {
       list.push(key);
-      if (kind === 'char' && key.startsWith('fusion_')) {
-        this.addBountyProgress('fusion_craft', 1);
-      } else if (kind === 'idiom') {
-        this.addBountyProgress('idiom_trigger', 1);
-      }
       this.persist();
     }
   }

@@ -28,6 +28,7 @@ export function drawRoundedRect(
  * 立体温润玉石书法字块离屏缓存器（支持 Lv.1 凡品 ~ Lv.9 鸿蒙神品 & 大数值精简防溢出）
  */
 export class TileCache {
+  private static readonly MAX_CACHE_ENTRIES = 96;
   private cache = new Map<string, any>();
 
   constructor(private readonly platform: IPlatformAdapter) {}
@@ -37,11 +38,17 @@ export class TileCache {
   }
 
   getTileSurface(charKey: string, tier: number, pixelSize: number): any {
-    const sz = Math.max(36, Math.round(pixelSize));
+    // 按 4px 量化尺寸，避免拖拽缩放/屏幕微差产生海量碎片离屏画布
+    const sz = Math.max(36, Math.round(pixelSize / 4) * 4);
     const clampedTier = Math.max(1, Math.min(9, tier));
     const cacheKey = `v4_${charKey}_${clampedTier}_${sz}`;
     const hit = this.cache.get(cacheKey);
-    if (hit) return hit;
+    if (hit) {
+      // LRU 刷新访问顺序
+      this.cache.delete(cacheKey);
+      this.cache.set(cacheKey, hit);
+      return hit;
+    }
 
     const { canvas, ctx } = this.platform.createOffscreenSurface(sz, sz);
     const cfg = ALL_CHARS_MAP[charKey];
@@ -185,6 +192,12 @@ export class TileCache {
     }
 
     ctx.restore();
+    if (this.cache.size >= TileCache.MAX_CACHE_ENTRIES) {
+      const oldestKey = this.cache.keys().next().value;
+      if (oldestKey !== undefined) {
+        this.cache.delete(oldestKey);
+      }
+    }
     this.cache.set(cacheKey, canvas);
     return canvas;
   }

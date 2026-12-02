@@ -67,7 +67,7 @@ export class WechatAdapter implements IPlatformAdapter {
         imageUrl: 'assets/share_card.webp'
       }));
       wx.onShareTimeline?.(() => ({
-        title: '汉字修仙：护炉成仙 · 宋代水墨合成塔防',
+        title: '汉字修仙 · 宋代水墨合成塔防',
         imageUrl: 'assets/share_card.webp'
       }));
     } catch {

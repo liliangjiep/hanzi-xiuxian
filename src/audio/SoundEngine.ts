@@ -3,6 +3,8 @@
  * 采用 Karplus-Strong 物理建模拨弦算法合成真实古筝泛音（宫商角徵羽：C5, D5, E5, G5, A5, C6, D6, E6），
  * 彻底杜绝廉价方波/正弦波电子音！零外部 MP3 依赖，零加载体积。
  */
+declare const wx: any;
+
 export class SoundEngine {
   private ctx: AudioContext | null = null;
   private muted = false;
@@ -16,6 +18,18 @@ export class SoundEngine {
 
   setMuted(m: boolean): void {
     this.muted = m;
+    if (!this.ctx) return;
+    try {
+      if (m && typeof (this.ctx as any).suspend === 'function') {
+        const res = (this.ctx as any).suspend();
+        if (res && typeof res.catch === 'function') res.catch(() => {});
+      } else if (!m && this.ctx.state === 'suspended' && typeof this.ctx.resume === 'function') {
+        const res = this.ctx.resume();
+        if (res && typeof res.catch === 'function') res.catch(() => {});
+      }
+    } catch {
+      // 忽略部分小游戏底层音频上下文切换异常
+    }
   }
 
   isMuted(): boolean {
@@ -25,15 +39,28 @@ export class SoundEngine {
   private ensureContext(): AudioContext | null {
     if (this.muted) return null;
     if (!this.ctx) {
-      const AudioCtx =
-        (typeof window !== 'undefined' &&
-          (window.AudioContext || (window as any).webkitAudioContext)) ||
-        null;
-      if (!AudioCtx) return null;
-      this.ctx = new AudioCtx();
+      try {
+        if (typeof wx !== 'undefined' && typeof wx.createWebAudioContext === 'function') {
+          this.ctx = wx.createWebAudioContext();
+        } else {
+          const AudioCtx =
+            (typeof window !== 'undefined' &&
+              (window.AudioContext || (window as any).webkitAudioContext)) ||
+            null;
+          if (!AudioCtx) return null;
+          this.ctx = new AudioCtx();
+        }
+      } catch {
+        return null;
+      }
     }
-    if (this.ctx.state === 'suspended') {
-      this.ctx.resume().catch(() => {});
+    if (this.ctx && this.ctx.state === 'suspended' && typeof this.ctx.resume === 'function') {
+      try {
+        const res = this.ctx.resume();
+        if (res && typeof res.catch === 'function') res.catch(() => {});
+      } catch {
+        // 忽略挂起恢复异常
+      }
     }
     return this.ctx;
   }

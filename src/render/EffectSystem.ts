@@ -49,6 +49,15 @@ export class EffectSystem {
   private flankSide: 1 | -1 = 1;
   public screenShakeTimer = 0;
 
+  /** 清空所有瞬时特效对象（用于切换场景或响应微信内存告警） */
+  clear(): void {
+    this.labels.length = 0;
+    this.rings.length = 0;
+    this.arcs.length = 0;
+    this.banner = null;
+    this.screenShakeTimer = 0;
+  }
+
   consumeEvents(
     events: VisualEvent[],
     arenaRect: { x: number; y: number; w: number; h: number },

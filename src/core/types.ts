@@ -180,6 +180,7 @@ export interface Projectile {
   bossExtraMult: number;
   color: string;
   hitIds: string[];
+  sourceCell?: BoardCell;
 }
 
 export interface PathStrategy {
@@ -239,6 +240,11 @@ export interface BattleSnapshot {
   reviveUsed?: boolean;
   temperLevel?: number;
   activeRelics: string[];
+  relicStacks?: Record<string, number>;
+  soulHarvestStacks?: number;
+  idiomAmpStacks?: number;
+  extraAegisCharges?: number;
+  supplyUsedInRun?: boolean;
   cells: Array<{
     row: number;
     col: number;

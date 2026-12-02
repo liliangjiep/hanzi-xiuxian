@@ -161,7 +161,7 @@ export class BattleSession {
     private readonly telemetry: Telemetry
   ) {}
 
-  private isTalentsFrozen(): boolean {
+  public isTalentsFrozen(): boolean {
     return this.mode === 'daily_seed' && FEATURE_FLAGS.dailySeedFreezeTalents;
   }
 
@@ -194,13 +194,14 @@ export class BattleSession {
       this.furnace.addShield(Math.round(this.furnace.maxHp * 0.6));
     }
 
-    const safeStartWave = isDaily ? 1 : Math.max(1, startWave);
-    const chapterBonusSpirit = safeStartWave > 1 ? Math.min(2800, (safeStartWave - 1) * 14) : 0;
+    const safeStartWave = isDaily ? 1 : Math.max(1, Math.min(1500, startWave));
+    const chapterBonusSpirit = safeStartWave > 1 ? Math.min(6000, (safeStartWave - 1) * 16) : 0;
     this.spiritStones = 120 + julingLv * 15 + ziqiLv * 15 + chapterBonusSpirit;
     this.drawCount = 0;
     this.meltProgress = 0;
     this.brushCount = Math.min(10, 1 + Math.floor(danhuoLv / 10) + preBuffs.extraBrushes);
-    this.temperLevel = 0;
+    // 传送阵跳高关时补偿对应初始淬阵层数，避免无局内叠层落地被秒
+    this.temperLevel = safeStartWave > 1 ? Math.min(24, Math.floor(safeStartWave / 45)) : 0;
     this.soulHarvestStacks = 0;
     this.waveElapsedSec = 0;
     this.isWaveEnraged = false;
@@ -262,10 +263,13 @@ export class BattleSession {
       if (safeStartWave > 1) {
         const autoUnlocks = Math.min(10, Math.floor((safeStartWave - 1) / 5) * 2);
         this.board.unlockNextCells(autoUnlocks);
-        const startTier = Math.min(7, 1 + Math.floor(safeStartWave / 28));
+        const startTier = Math.min(8, 2 + Math.floor(safeStartWave / 120));
         this.board.spawnTileAtEmpty('fusion_zhu', Math.max(2, startTier), 2);
         this.board.spawnTileAtEmpty('huo', startTier, 4);
-        this.board.spawnTileAtEmpty('ju', startTier, 6);
+        this.board.spawnTileAtEmpty('ju', Math.max(2, startTier - 1), 6);
+        if (safeStartWave >= 100) {
+          this.board.spawnTileAtEmpty('zhen', Math.max(2, startTier - 1), 1);
+        }
       } else {
         this.board.spawnTileAtEmpty('jian', 1, 2);
         this.board.spawnTileAtEmpty('huo', 1, 7);
@@ -575,6 +579,7 @@ export class BattleSession {
       return false;
     }
 
+    this.board.clearUndoBackup();
     this.spiritStones -= cost;
     this.drawCount += 1;
 
@@ -615,6 +620,7 @@ export class BattleSession {
 
   moveOrMergeCell(fromCell: BoardCell, toCell: BoardCell): boolean {
     if (!fromCell.tile || fromCell === toCell || !toCell.unlocked) return false;
+    this.board.clearUndoBackup();
 
     if (!toCell.tile) {
       toCell.tile = fromCell.tile;
@@ -651,6 +657,9 @@ export class BattleSession {
     this.inspectedCell = toCell;
 
     this.save.unlockChar(preview.resultCharKey);
+    if (preview.isFusion) {
+      this.save.addBountyProgress('fusion_craft', 1);
+    }
     this.sound.playMerge(Boolean(preview.isFusion));
     this.furnace.addQi(10 * this.getQiGainMult());
 
@@ -672,13 +681,19 @@ export class BattleSession {
 
   meltCellTile(cell: BoardCell): boolean {
     if (!cell.tile) return false;
+    this.board.clearUndoBackup();
     const tile = cell.tile;
-    const danhuoBonus = this.isTalentsFrozen() ? 0 : this.save.data.talents.danhuo * 0.01;
+    const danhuoBonus = this.isTalentsFrozen() ? 0 : this.save.data.talents.danhuo * 0.008;
+    // 严格防止返灵率超过 100% 产生“无限抽→融刷灵石与万能道字”永动机漏洞
     const ratio = this.activeRelics.includes('relic_melt_master')
-      ? 1.0 + danhuoBonus
-      : Math.min(1.15, BALANCE_CONSTANTS.MELT_REFUND_RATIO + danhuoBonus);
-    const baseVal = this.getCurrentDrawCost() * Math.pow(1.65, tile.tier - 1);
-    const refund = Math.max(12, Math.round(baseVal * ratio));
+      ? Math.min(0.94, 0.86 + danhuoBonus)
+      : Math.min(0.9, BALANCE_CONSTANTS.MELT_REFUND_RATIO + danhuoBonus);
+    const prevDrawCost = Math.max(
+      BALANCE_CONSTANTS.DRAW_COST_BASE,
+      this.getCurrentDrawCost() - BALANCE_CONSTANTS.DRAW_COST_STEP
+    );
+    const baseVal = prevDrawCost * Math.pow(1.65, tile.tier - 1);
+    const refund = Math.max(12, Math.floor(baseVal * ratio));
 
     cell.tile = null;
     if (this.inspectedCell === cell) this.inspectedCell = null;
@@ -743,14 +758,16 @@ export class BattleSession {
   openBrushOnCell(cell: BoardCell): boolean {
     if (this.brushCount <= 0 || !cell.tile) return false;
     const cfg = ALL_CHARS_MAP[cell.tile.charKey];
-    if (!cfg || cfg.kind === 'wildcard') return false;
+    // 保护高阶融合神字与万能道字，避免玩家误触用灵笔洗毁神字
+    if (!cfg || cfg.kind === 'wildcard' || cfg.kind === 'fusion') return false;
     this.brushTargetCell = cell;
+    const frozen = this.isTalentsFrozen();
     this.brushChoices = buildSmartBrushChoices(
       cell.tile,
       this.board.cells,
       this.rng,
-      this.save.data.unlockedChars,
-      this.save.data.disabledSecretChars
+      frozen ? [] : this.save.data.unlockedChars,
+      frozen ? [] : this.save.data.disabledSecretChars
     );
     this.selectingBrushTarget = false;
     this.sound.playClick();
@@ -759,6 +776,7 @@ export class BattleSession {
 
   applyBrushChoice(chosenKey: string): boolean {
     if (!this.brushTargetCell?.tile || this.brushCount <= 0) return false;
+    this.board.clearUndoBackup();
     this.brushTargetCell.tile.charKey = chosenKey;
     this.brushTargetCell.tile.mergeAnimTimer = 0.34;
     this.inspectedCell = this.brushTargetCell;
@@ -770,9 +788,9 @@ export class BattleSession {
     return true;
   }
 
-  /** 施放万宝仙阁通用主动法宝：【紫霄神雷符】（全屏必中百分比真雷 + 500%总攻 + 麻痹 3 秒） */
+  /** 施放万宝仙阁通用主动法宝：【紫霄神雷符】（每日同题公平模式禁用） */
   castThunderTalisman(): boolean {
-    if (this.runEnded || !this.save.consumeThunderTalisman()) return false;
+    if (this.runEnded || this.isTalentsFrozen() || !this.save.consumeThunderTalisman()) return false;
     this.sound.playUltimateChord();
 
     let totalBoardAtk = 50;
@@ -797,9 +815,10 @@ export class BattleSession {
     return true;
   }
 
-  /** 施放万宝仙阁高阶奇珍：【鸿蒙升阶神石】（使选中或最高阶 <Lv.9 字块直接无损升 1 阶！） */
+  /** 施放万宝仙阁高阶奇珍：【鸿蒙升阶神石】（每日同题公平模式禁用） */
   useAscendStone(): boolean {
-    if (this.runEnded) return false;
+    if (this.runEnded || this.isTalentsFrozen()) return false;
+    this.board.clearUndoBackup();
     const candidates = this.board.cells
       .filter((c) => c.tile && c.tile.tier < MAX_TILE_TIER)
       .sort((a, b) => b.tile!.tier - a.tile!.tier);
@@ -1168,10 +1187,16 @@ export class BattleSession {
 
       if (this.enemies.length === 0) continue;
 
-      let speedMult = 1 + buffs.atkSpeedBonus + tile.blessSpeedBonus;
+      const liuyunSpeedBonus = this.isTalentsFrozen() ? 0 : this.save.data.talents.liuyun * 0.012;
+      const temperSpeedBonus = this.temperLevel * 0.025;
+      let speedMult = 1 + buffs.atkSpeedBonus + tile.blessSpeedBonus + liuyunSpeedBonus + temperSpeedBonus;
       if (
         this.activeRelics.includes('relic_sword_haste') &&
-        (tile.charKey === 'jian' || tile.charKey === 'fusion_yu' || tile.charKey === 'fusion_zhu')
+        (tile.charKey === 'jian' ||
+          tile.charKey === 'fusion_yu' ||
+          tile.charKey === 'fusion_zhu' ||
+          tile.charKey === 'zhan' ||
+          tile.charKey === 'fusion_lu')
       ) {
         speedMult += 0.3;
       }
@@ -1302,7 +1327,8 @@ export class BattleSession {
         0,
         0,
         1,
-        '#1F1B18'
+        '#1F1B18',
+        cell
       );
     } else if (tile.charKey === 'fusion_zhu') {
       this.spawnProjectile(
@@ -1321,7 +1347,8 @@ export class BattleSession {
         0,
         0,
         1.5,
-        '#7C3AED'
+        '#7C3AED',
+        cell
       );
     } else if (tile.charKey === 'huo') {
       const splash = 0.14 * (hasFireRelic ? 1.35 : 1);
@@ -1342,7 +1369,8 @@ export class BattleSession {
         0,
         burn,
         1,
-        '#C83E37'
+        '#C83E37',
+        cell
       );
     } else if (tile.charKey === 'fusion_fen') {
       const splash = 0.22 * (hasFireRelic ? 1.35 : 1);
@@ -1363,7 +1391,8 @@ export class BattleSession {
         0,
         burn,
         1,
-        '#C83E37'
+        '#C83E37',
+        cell
       );
     } else if (tile.charKey === 'bing') {
       this.spawnProjectile(
@@ -1382,7 +1411,8 @@ export class BattleSession {
         2.5,
         0,
         1,
-        '#2F6FD0'
+        '#2F6FD0',
+        cell
       );
     } else if (tile.charKey === 'zhan' || tile.charKey === 'fusion_lu') {
       this.spawnProjectile(
@@ -1401,9 +1431,12 @@ export class BattleSession {
         0,
         tile.charKey === 'fusion_lu' ? atk * 0.6 : 0,
         1.35,
-        '#991B1B'
+        '#991B1B',
+        cell
       );
     } else if (tile.charKey === 'du') {
+      const hasPlague = this.activeRelics.includes('relic_poison_plague');
+      const poisonPct = hasPlague ? 0.032 : 0.016;
       this.spawnProjectile(
         startX,
         startY,
@@ -1418,9 +1451,10 @@ export class BattleSession {
         2,
         0,
         1.5,
-        Math.max(atk * 0.45, frontTarget.maxHp * 0.016),
+        Math.max(atk * 0.45, frontTarget.maxHp * poisonPct),
         1,
-        '#15803D'
+        '#15803D',
+        cell
       );
     } else if (tile.charKey === 'hun') {
       this.spawnProjectile(
@@ -1439,7 +1473,8 @@ export class BattleSession {
         3.2,
         0,
         1.2,
-        '#1D4ED8'
+        '#1D4ED8',
+        cell
       );
     } else if (tile.charKey === 'long') {
       this.spawnProjectile(
@@ -1458,7 +1493,8 @@ export class BattleSession {
         0,
         atk * 0.55,
         1.25,
-        '#B91C1C'
+        '#B91C1C',
+        cell
       );
     } else if (tile.charKey === 'feng') {
       this.spawnProjectile(
@@ -1477,7 +1513,8 @@ export class BattleSession {
         0,
         0,
         1,
-        '#2F9E77'
+        '#2F9E77',
+        cell
       );
     } else {
       this.spawnProjectile(
@@ -1496,7 +1533,8 @@ export class BattleSession {
         0,
         0,
         1,
-        '#D97706'
+        '#D97706',
+        cell
       );
     }
   }
@@ -1517,7 +1555,8 @@ export class BattleSession {
     slowDuration: number,
     burnDps: number,
     bossExtraMult: number,
-    color: string
+    color: string,
+    sourceCell?: BoardCell
   ): void {
     const dx = target.x - sx;
     const dy = target.y - sy;
@@ -1547,7 +1586,8 @@ export class BattleSession {
       burnDps,
       bossExtraMult,
       color,
-      hitIds: []
+      hitIds: [],
+      sourceCell
     });
   }
 
@@ -1574,7 +1614,8 @@ export class BattleSession {
             p.element,
             p.isCrit,
             p.armorPen,
-            p.trueStrike
+            p.trueStrike,
+            p.sourceCell
           );
 
           if (hitLanded) {
@@ -1608,7 +1649,8 @@ export class BattleSession {
                     p.element,
                     false,
                     p.armorPen,
-                    p.trueStrike
+                    p.trueStrike,
+                    p.sourceCell
                   );
                   if (p.burnDps > 0) {
                     other.burnTimer = 3.0;
@@ -1955,6 +1997,7 @@ export class BattleSession {
       color: idiom.accentColor
     });
 
+    this.save.addBountyProgress('idiom_trigger', 1);
     this.telemetry.track('idiom_trigger', { idiom: idiom.id, wave: this.wave });
   }
 
@@ -2060,6 +2103,11 @@ export class BattleSession {
       reviveUsed: this.reviveUsed,
       temperLevel: this.temperLevel,
       activeRelics: [...this.activeRelics],
+      relicStacks: { ...this.relicStacks },
+      soulHarvestStacks: this.soulHarvestStacks,
+      idiomAmpStacks: this.idiomAmpStacks,
+      extraAegisCharges: this.furnace.extraAegisCharges,
+      supplyUsedInRun: this.supplyUsedInRun,
       cells: this.board.cells.map((c) => ({
         row: c.row,
         col: c.col,
@@ -2082,9 +2130,14 @@ export class BattleSession {
     this.furnace.shield = snap.furnaceShield;
     this.furnace.qi = snap.furnaceQi;
     this.furnace.goldenBodyAvailable = !snap.goldenBodyUsed;
+    this.furnace.extraAegisCharges = snap.extraAegisCharges ?? 0;
     this.reviveUsed = Boolean(snap.reviveUsed);
     this.temperLevel = snap.temperLevel ?? 0;
     this.activeRelics = [...snap.activeRelics];
+    this.relicStacks = snap.relicStacks ? { ...snap.relicStacks } : {};
+    this.soulHarvestStacks = snap.soulHarvestStacks ?? 0;
+    this.idiomAmpStacks = snap.idiomAmpStacks ?? 0;
+    this.supplyUsedInRun = Boolean(snap.supplyUsedInRun);
 
     this.board.reset();
     for (const savedCell of snap.cells) {

@@ -45,6 +45,7 @@ export class ExtraModesRenderer {
   private shopTab: 'items' | 'secret_chars' = 'secret_chars';
 
   // 个人论道 1v1 棋盘与拖拽状态
+  public pvpArenaRect = { x: 12, y: 112, w: 351, h: 220 };
   public pvpBoardRect = { x: 20, y: 380, w: 335, h: 270 };
   public pvpMeltRect = { x: 292, y: 685, w: 68, h: 68 };
   public pvpDraggingCell: BoardCell | null = null;
@@ -61,6 +62,7 @@ export class ExtraModesRenderer {
 
   private readonly pvpEffects = new EffectSystem();
   private readonly thEffects = new EffectSystem();
+  private safeArea = { top: 0, bottom: 0, capsuleLeft: 9999, capsuleBottom: 0 };
 
   constructor(
     private readonly platform: IPlatformAdapter,
@@ -76,12 +78,21 @@ export class ExtraModesRenderer {
     private readonly showToast: (msg: string) => void
   ) {}
 
+  setSafeArea(insets: { top: number; bottom: number; capsuleLeft: number; capsuleBottom: number }): void {
+    this.safeArea = { ...insets };
+  }
+
+  clearEffects(): void {
+    this.pvpEffects.clear();
+    this.thEffects.clear();
+  }
+
   update(screen: string, dt: number): void {
     if (screen === 'pvp_battle') {
       this.pvp.update(dt);
       this.pvpEffects.consumeEvents(
         this.pvp.visualEvents,
-        { x: 12, y: 112, w: 351, h: 220 },
+        this.pvpArenaRect,
         this.pvpBoardRect
       );
       this.pvpEffects.update(dt);
@@ -712,13 +723,18 @@ export class ExtraModesRenderer {
     regBtn: RegisterBtnFn,
     drawPlaque: DrawPlaqueFn
   ): void {
-    const topH = 44;
+    const topSafeOffset = Math.max(
+      this.safeArea.top,
+      this.safeArea.capsuleBottom > 0 ? this.safeArea.capsuleBottom : 0
+    );
+    const barContentH = 44;
+    const topH = topSafeOffset + barContentH;
     const arenaPickerH = 26;
     const skillStripH = 34;
-    const bottomH = 88;
+    const bottomH = 88 + this.safeArea.bottom;
 
     // 我方下方 5×5 棋盘（精准分配比例，让上方古战场纵深充足、慢推兵线舒展不拥挤！）
-    const boardSz = Math.min(w - 36, Math.round(h * 0.325));
+    const boardSz = Math.min(w - 36, Math.round(h * 0.31));
     const boardX = Math.round((w - boardSz) / 2);
     const boardY = h - bottomH - boardSz - 4;
     this.pvpBoardRect = { x: boardX, y: boardY, w: boardSz, h: boardSz };
@@ -728,15 +744,16 @@ export class ExtraModesRenderer {
     const enemyStripH = 34;
     const arenaY = enemyStripY + enemyStripH + 2;
     const skillStripY = boardY - skillStripH - 3;
-    const arenaH = Math.max(125, skillStripY - arenaY - 3);
+    const arenaH = Math.max(115, skillStripY - arenaY - 3);
     const arenaRect = { x: 12, y: arenaY, w: w - 24, h: arenaH };
+    this.pvpArenaRect = arenaRect;
 
     ctx.save();
 
-    // 1. 顶部栏（返回 + 对手门派流派与克制提示 + 图鉴 + 倍速）
+    // 1. 顶部栏（返回 + 对手门派流派与克制提示 + 图鉴 + 倍速，完整避开胶囊与刘海）
     ctx.fillStyle = 'rgba(243, 237, 226, 0.94)';
     ctx.fillRect(0, 0, w, topH);
-    this.drawMiniTopBtn(ctx, 8, 6, 48, topH - 12, '归宗', () => {
+    this.drawMiniTopBtn(ctx, 8, topSafeOffset + 6, 48, barContentH - 12, '归宗', () => {
       this.sound.playClick();
       this.onNavigateHome();
     }, 'pvp_back', regBtn);
@@ -748,7 +765,7 @@ export class ExtraModesRenderer {
     ctx.fillText(
       `万仙论道 · 第 ${this.pvp.stage}/1500 阶 ${this.pvp.bossRankTag ? `【${this.pvp.bossRankTag}】` : ''}`,
       w * 0.46,
-      topH * 0.34,
+      topSafeOffset + barContentH * 0.34,
       w - 154
     );
     ctx.font = `10.5px ${SERIF_FONT}`;
@@ -756,11 +773,11 @@ export class ExtraModesRenderer {
     ctx.fillText(
       `对手【${this.pvp.rivalProfile.realmBadge}】${this.pvp.rivalProfile.masterName} · ${this.pvp.rivalProfile.counterTip}`,
       w * 0.46,
-      topH * 0.74,
+      topSafeOffset + barContentH * 0.74,
       w - 154
     );
 
-    this.drawMiniTopBtn(ctx, w - 96, 6, 42, topH - 12, '图鉴', () => {
+    this.drawMiniTopBtn(ctx, w - 96, topSafeOffset + 6, 42, barContentH - 12, '图鉴', () => {
       this.sound.playClick();
       this.onOpenCodexModal();
     }, 'pvp_codex', regBtn);
@@ -768,9 +785,9 @@ export class ExtraModesRenderer {
     this.drawMiniTopBtn(
       ctx,
       w - 50,
-      6,
+      topSafeOffset + 6,
       42,
-      topH - 12,
+      barContentH - 12,
       `${this.pvp.speedScale}x`,
       () => {
         this.pvp.speedScale = this.pvp.speedScale === 1 ? 2 : 1;
@@ -1481,23 +1498,28 @@ export class ExtraModesRenderer {
     regBtn: RegisterBtnFn,
     drawPlaque: DrawPlaqueFn
   ): void {
-    const topH = 46;
+    const topSafeOffset = Math.max(
+      this.safeArea.top,
+      this.safeArea.capsuleBottom > 0 ? this.safeArea.capsuleBottom : 0
+    );
+    const barContentH = 46;
+    const topH = topSafeOffset + barContentH;
     const warnBarH = 26;
     const inspectH = 54;
-    const bottomH = 88;
+    const bottomH = 88 + this.safeArea.bottom;
 
     const warnY = topH + 2;
     const arenaY = warnY + warnBarH + 3;
     const inspectY = h - bottomH - inspectH - 4;
-    const arenaH = Math.max(260, inspectY - arenaY - 4);
+    const arenaH = Math.max(240, inspectY - arenaY - 4);
     this.thArenaRect = { x: 10, y: arenaY, w: w - 20, h: arenaH };
 
     ctx.save();
 
-    // 1. 顶部栏
+    // 1. 顶部栏（完整避开微信胶囊与全面屏刘海）
     ctx.fillStyle = 'rgba(243, 237, 226, 0.94)';
     ctx.fillRect(0, 0, w, topH);
-    this.drawMiniTopBtn(ctx, 8, 7, 54, topH - 14, '结算归宗', () => {
+    this.drawMiniTopBtn(ctx, 8, topSafeOffset + 7, 54, barContentH - 14, '结算归宗', () => {
       this.sound.playClick();
       this.taihuang.settleAndExitNow();
     }, 'th_exit_settle', regBtn);
@@ -1506,7 +1528,7 @@ export class ExtraModesRenderer {
     ctx.textBaseline = 'middle';
     ctx.font = `bold 13.5px ${SERIF_FONT}`;
     ctx.fillStyle = this.taihuang.isBossStage ? PALETTE.cinnabar : PALETTE.inkChar;
-    ctx.fillText(this.taihuang.waveTitle, w * 0.47, topH * 0.35, w - 166);
+    ctx.fillText(this.taihuang.waveTitle, w * 0.47, topSafeOffset + barContentH * 0.35, w - 166);
 
     const activeDiff = this.save.getActiveDifficultyConfig();
     ctx.font = `10.5px ${SERIF_FONT}`;
@@ -1514,11 +1536,11 @@ export class ExtraModesRenderer {
     ctx.fillText(
       `【${activeDiff.name} ×${activeDiff.cultivationMult}】${this.taihuang.waveElementHint}`,
       w * 0.47,
-      topH * 0.74,
+      topSafeOffset + barContentH * 0.74,
       w - 166
     );
 
-    this.drawMiniTopBtn(ctx, w - 96, 7, 42, topH - 14, '图鉴', () => {
+    this.drawMiniTopBtn(ctx, w - 96, topSafeOffset + 7, 42, barContentH - 14, '图鉴', () => {
       this.sound.playClick();
       this.onOpenCodexModal();
     }, 'th_codex', regBtn);
@@ -1526,9 +1548,9 @@ export class ExtraModesRenderer {
     this.drawMiniTopBtn(
       ctx,
       w - 50,
-      7,
+      topSafeOffset + 7,
       42,
-      topH - 14,
+      barContentH - 14,
       `${this.taihuang.speedScale}x`,
       () => {
         this.taihuang.speedScale = this.taihuang.speedScale === 1 ? 2 : 1;
@@ -2184,7 +2206,7 @@ export class ExtraModesRenderer {
 
     ctx.font = `bold 13px ${SERIF_FONT}`;
     ctx.fillStyle = PALETTE.inkChar;
-    ctx.fillText(`${sceneTitle}千钧一发，唤道友助阵即可清场翻盘！`, w / 2, my + 84, mw - 28);
+    ctx.fillText(`${sceneTitle}千钧一发，激活护道大阵即可清场翻盘！`, w / 2, my + 84, mw - 28);
 
     const useAd = this.adManager.isEnabled();
     const b1Y = my + 122;
@@ -2195,29 +2217,44 @@ export class ExtraModesRenderer {
       b1Y,
       mw - 44,
       56,
-      useAd ? '🎬 观仙影 · 逆天续命' : '传书道友 · 助阵复活',
-      '每局限 1 次 · 立即震退敌潮并赐高阶麒麟'
+      useAd ? '🎬 观仙影 · 逆天续命' : '宗门护道 · 免费续命',
+      '每局限 1 次 · 立即震退敌潮并赐高阶战字'
     );
     regBtn('shared_revive_ok', mx + 22, b1Y, mw - 44, 56, async () => {
       this.sound.playClick();
       if (useAd) {
         await this.adManager.reward('REVIVE_FURNACE', onConfirm);
       } else {
-        await this.platform.shareContent({
-          title: `我在《汉字修仙》${sceneTitle}激战正酣，速来助我破阵！`
-        });
+        // 零诱导合规：无广告模式直接免费触发每局限1次护道续命，不强制分享
         onConfirm();
       }
     });
 
     const b2Y = b1Y + 68;
-    drawRoundedRect(ctx, w / 2 - 76, b2Y, 152, 34, 17);
+    const halfBtnW = (mw - 54) / 2;
+    drawRoundedRect(ctx, mx + 22, b2Y, halfBtnW, 34, 17);
+    ctx.fillStyle = '#FEF9E7';
+    ctx.fill();
+    ctx.strokeStyle = PALETTE.gold;
+    ctx.stroke();
+    ctx.font = `bold 12px ${SERIF_FONT}`;
+    ctx.fillStyle = '#9A6B16';
+    ctx.fillText('分享给好友', mx + 22 + halfBtnW / 2, b2Y + 17);
+    regBtn('shared_revive_share_opt', mx + 22, b2Y, halfBtnW, 34, async () => {
+      this.sound.playClick();
+      await this.platform.shareContent({
+        title: `我在《汉字修仙》${sceneTitle}激战正酣，一起来切磋阵法！`
+      });
+    });
+
+    const declineX = mx + 22 + halfBtnW + 10;
+    drawRoundedRect(ctx, declineX, b2Y, halfBtnW, 34, 17);
     ctx.fillStyle = PALETTE.boardSlotBg;
     ctx.fill();
     ctx.font = `bold 12px ${SERIF_FONT}`;
     ctx.fillStyle = PALETTE.inkMuted;
-    ctx.fillText('直接结算修为', w / 2, b2Y + 17);
-    regBtn('shared_revive_no', w / 2 - 76, b2Y, 152, 34, onDecline);
+    ctx.fillText('直接结算修为', declineX + halfBtnW / 2, b2Y + 17);
+    regBtn('shared_revive_no', declineX, b2Y, halfBtnW, 34, onDecline);
   }
 
   private renderModeEndModal(
@@ -2328,6 +2365,7 @@ export class ExtraModesRenderer {
     sub: string,
     regBtn: RegisterBtnFn
   ): void {
+    const backY = Math.max(20, Math.min(34, this.safeArea.top + 4));
     ctx.fillStyle = 'rgba(243, 237, 226, 0.94)';
     ctx.fillRect(0, 0, w, 94);
     ctx.strokeStyle = PALETTE.boardLine;
@@ -2336,20 +2374,20 @@ export class ExtraModesRenderer {
     ctx.lineTo(w, 94);
     ctx.stroke();
 
-    this.drawMiniTopBtn(ctx, 14, 20, 62, 34, '◀ 归宗', () => {
+    this.drawMiniTopBtn(ctx, 14, backY, 62, 32, '◀ 归宗', () => {
       this.sound.playClick();
       this.onNavigateHome();
     }, 'sub_back_home', regBtn);
 
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.font = `25px ${BRUSH_FONT}`;
+    ctx.font = `24px ${BRUSH_FONT}`;
     ctx.fillStyle = PALETTE.inkChar;
-    ctx.fillText(title, w / 2 + 22, 36, w - 104);
+    ctx.fillText(title, w / 2 + 22, backY + 16, w - 104);
 
     ctx.font = `bold 11.5px ${SERIF_FONT}`;
     ctx.fillStyle = PALETTE.gold;
-    ctx.fillText(sub, w / 2, 72, w - 28);
+    ctx.fillText(sub, w / 2, Math.max(74, backY + 46), w - 28);
   }
 
   private drawMiniTopBtn(

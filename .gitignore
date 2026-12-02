@@ -2,5 +2,7 @@ node_modules/
 dist/
 minigame/
 tools/toapi-assets/raw/
+project.private.config.json
+tools/.qa-tmp.cjs
 *.log
 .DS_Store

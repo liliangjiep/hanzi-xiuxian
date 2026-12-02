@@ -246,11 +246,12 @@ export class TaihuangSession {
       this.furnace.addShield(Math.round(maxGateHp * 0.6));
     }
 
-    this.spiritStones = 140 + tal.juling * 15 + tal.ziqi * 15;
+    const stageBonusSpirit = startStage > 1 ? Math.min(5200, (startStage - 1) * 14) : 0;
+    this.spiritStones = 140 + tal.juling * 15 + tal.ziqi * 15 + stageBonusSpirit;
     this.drawCount = 0;
     this.meltProgress = 0;
     this.brushCount = 1 + Math.floor(tal.danhuo / 10) + preBuffs.extraBrushes;
-    this.temperLevel = 0;
+    this.temperLevel = startStage > 1 ? Math.min(20, Math.floor(startStage / 55)) : 0;
     this.soulHarvestStacks = 0;
     this.waveElapsedSec = 0;
     this.isWaveEnraged = false;
@@ -276,9 +277,23 @@ export class TaihuangSession {
     this.earnedCultivation = 0;
     this.welfareBonusClaimed = false;
 
-    // 开局在第一折弯道赠送 1 名近战【青云剑豪·剑】拦截 + 1 名远程【紫霄雷公·雷】助阵！
-    this.spawnTileOnPad(this.pads[4], 'jian', 1);
-    this.spawnTileOnPad(this.pads[3], 'lei', 1);
+    // 高关续战自动解锁更多阵台并按关数赐予匹配品阶的核心护阵字块，彻底杜绝高关退出重进永久自锁！
+    if (startStage >= 20) {
+      for (const p of this.pads) {
+        if (!p.unlocked && (startStage >= 60 || p.index < 14)) {
+          p.unlocked = true;
+        }
+      }
+    }
+    const initTier = startStage <= 15 ? 1 : Math.min(8, 1 + Math.floor(startStage / 95) + (startStage >= 30 ? 1 : 0));
+    this.spawnTileOnPad(this.pads[4], startStage >= 60 ? 'fusion_zhu' : 'jian', initTier);
+    this.spawnTileOnPad(this.pads[3], startStage >= 60 ? 'fusion_jie' : 'lei', initTier);
+    if (startStage >= 30) {
+      this.spawnTileOnPad(this.pads[10], 'huo', Math.max(2, initTier - 1));
+    }
+    if (startStage >= 100) {
+      this.spawnTileOnPad(this.pads[9], 'zhen', Math.max(2, initTier - 1));
+    }
     if (preBuffs.hasDaoSeed) {
       this.spawnTileOnPad(this.pads[8], 'wildcard_dao', 3);
     }
@@ -514,10 +529,15 @@ export class TaihuangSession {
 
   meltPadTile(pad: TaihuangPad): boolean {
     if (!pad.tile) return false;
-    const refundRatio = BALANCE_CONSTANTS.MELT_REFUND_RATIO + this.save.data.talents.danhuo * 0.01;
+    // 严格防止返灵率超过 100% 产生无限抽→融永动机漏洞
+    const refundRatio = Math.min(0.9, BALANCE_CONSTANTS.MELT_REFUND_RATIO + this.save.data.talents.danhuo * 0.008);
+    const prevDrawCost = Math.max(
+      BALANCE_CONSTANTS.DRAW_COST_BASE,
+      this.getDrawCost() - BALANCE_CONSTANTS.DRAW_COST_STEP
+    );
     const refund = Math.max(
       14,
-      Math.round(this.getDrawCost() * Math.pow(1.55, pad.tile.tier - 1) * Math.min(1.05, refundRatio))
+      Math.floor(prevDrawCost * Math.pow(1.55, pad.tile.tier - 1) * refundRatio)
     );
     for (const m of this.monsters) {
       if (m.blockedByPadIdx === pad.index) m.blockedByPadIdx = null;
@@ -1498,16 +1518,21 @@ export class TaihuangSession {
   }
 
   private castActiveIdioms(): void {
-    const yanchuMult = 1 + this.save.data.talents.yanchu * 0.08;
+    const realm = getRealmStage(this.save.data.realmIndex);
+    const tal = this.save.data.talents;
+    const yanchuMult = 1 + tal.yanchu * 0.08;
+    const globalAtkMult =
+      (1 + realm.atkBonusRatio) * (1 + tal.jianxin * 0.03) * (1 + this.temperLevel * 0.18);
     let totalBoardAtk = 40;
     for (const p of this.pads) {
       if (p.tile && ALL_CHARS_MAP[p.tile.charKey]) {
-        totalBoardAtk += getCharPanelAtk(p.tile.charKey, p.tile.tier);
+        totalBoardAtk += getCharPanelAtk(p.tile.charKey, p.tile.tier) * globalAtkMult;
       }
     }
 
     for (const idm of this.activeIdioms.slice(0, BALANCE_CONSTANTS.IDIOM_MAX_ACTIVE)) {
       this.sound.playUltimateChord();
+      this.save.addBountyProgress('idiom_trigger', 1);
       if (idm.id === 'tong_qiang_tie_bi') {
         this.furnace.healByMaxRatio(0.2);
         this.furnace.addShield(Math.round(this.furnace.maxHp * 0.25));
