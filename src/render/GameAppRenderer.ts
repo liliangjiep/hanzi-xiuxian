@@ -517,17 +517,18 @@ export class GameAppRenderer {
     if (furnaceImg) {
       ctx.drawImage(furnaceImg, (w - fSize) / 2, centerY - fSize / 2 + bobOffset, fSize, fSize);
     }
-    ctx.font = `bold 10px ${SERIF_FONT}`;
+    const tierTagY = centerY + fSize * 0.46;
+    ctx.font = `bold 10.5px ${SERIF_FONT}`;
     ctx.fillStyle = rIdx >= 10 ? '#B45309' : PALETTE.inkMuted;
-    ctx.fillText(`✦ ${furnaceTierName} ✦`, w / 2, centerY + fSize / 2 + 8);
+    ctx.fillText(`✦ ${furnaceTierName} ✦`, w / 2, tierTagY);
 
     const chapterStart = this.save.getUnlockedChapterStartWave();
     if (chapterStart > 1) {
-      // 允许玩家一键切换“章节直达”或“从第1关重修”
+      // 允许玩家一键切换“章节直达”或“从第1关重修”（位于丹炉品阶铭牌下方 14px，绝不重叠）
       const swW = 228;
       const swH = 24;
       const swX = (w - swW) / 2;
-      const swY = centerY + fSize * 0.5;
+      const swY = tierTagY + 14;
       drawRoundedRect(ctx, swX, swY, swW, swH, 12);
       ctx.fillStyle = 'rgba(243, 237, 226, 0.9)';
       ctx.fill();
@@ -552,7 +553,7 @@ export class GameAppRenderer {
       ctx.fillText(
         `最高渡劫：第 ${this.save.getHighestWaveOverall()} 关（满10关开启章节传送阵）`,
         w / 2,
-        centerY + fSize * 0.53
+        tierTagY + 20
       );
     }
 
