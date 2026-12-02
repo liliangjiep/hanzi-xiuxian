@@ -94,3 +94,77 @@ export function getWeaknessHint(enemyElem: ElementType): string {
   const counterMeta = ELEMENT_META[meta.weakTo];
   return `弱【${counterMeta.short}】+50%`;
 }
+
+export interface ElementResonanceActive {
+  element: ElementType;
+  tier: 3 | 5;
+  count: number;
+  label: string;
+  color: string;
+}
+
+export interface ElementResonanceBonus {
+  critRateBonus: number;
+  armorPenBonus: number;
+  burnDmgMult: number;
+  thunderProcChance: number;
+  slowedDmgBonus: number;
+  atkSpeedBonus: number;
+  actives: ElementResonanceActive[];
+}
+
+/**
+ * 五行 3/5 同源共鸣（源自经典自走棋/背包塔防前期羁绊）：
+ * 与地脉阵眼、阵字光环走同一加法池，让第 3~8 关未凑齐四字成语前也能秒出流派爽感！
+ */
+export function computeElementResonances(elementsOnBoard: ElementType[]): ElementResonanceBonus {
+  const counts: Record<ElementType, number> = {
+    metal: 0,
+    fire: 0,
+    thunder: 0,
+    ice: 0,
+    wind: 0,
+    support: 0
+  };
+  for (const el of elementsOnBoard) {
+    counts[el] = (counts[el] ?? 0) + 1;
+  }
+
+  const res: ElementResonanceBonus = {
+    critRateBonus: 0,
+    armorPenBonus: 0,
+    burnDmgMult: 1,
+    thunderProcChance: 0,
+    slowedDmgBonus: 0,
+    atkSpeedBonus: 0,
+    actives: []
+  };
+
+  if (counts.metal >= 3) {
+    const t: 3 | 5 = counts.metal >= 5 ? 5 : 3;
+    res.critRateBonus += t === 5 ? 0.2 : 0.1;
+    res.armorPenBonus += t === 5 ? 0.15 : 0.08;
+    res.actives.push({ element: 'metal', tier: t, count: counts.metal, label: `${t}金锐剑`, color: ELEMENT_META.metal.color });
+  }
+  if (counts.fire >= 3) {
+    const t: 3 | 5 = counts.fire >= 5 ? 5 : 3;
+    res.burnDmgMult += t === 5 ? 0.75 : 0.35;
+    res.actives.push({ element: 'fire', tier: t, count: counts.fire, label: `${t}火焚天`, color: ELEMENT_META.fire.color });
+  }
+  if (counts.thunder >= 3) {
+    const t: 3 | 5 = counts.thunder >= 5 ? 5 : 3;
+    res.thunderProcChance = t === 5 ? 0.28 : 0.15;
+    res.actives.push({ element: 'thunder', tier: t, count: counts.thunder, label: `${t}雷引劫`, color: ELEMENT_META.thunder.color });
+  }
+  if (counts.ice >= 3) {
+    const t: 3 | 5 = counts.ice >= 5 ? 5 : 3;
+    res.slowedDmgBonus += t === 5 ? 0.3 : 0.15;
+    res.actives.push({ element: 'ice', tier: t, count: counts.ice, label: `${t}冰霜域`, color: ELEMENT_META.ice.color });
+  }
+  if (counts.wind >= 3) {
+    const t: 3 | 5 = counts.wind >= 5 ? 5 : 3;
+    res.atkSpeedBonus += t === 5 ? 0.25 : 0.12;
+    res.actives.push({ element: 'wind', tier: t, count: counts.wind, label: `${t}风疾影`, color: ELEMENT_META.wind.color });
+  }
+  return res;
+}

@@ -1,9 +1,26 @@
 import { BALANCE_CONSTANTS, FEATURE_FLAGS } from '../config/featureFlags';
+import {
+  getRecommendedRealmIndexForWave,
+  PROGRESSION_CONFIG
+} from '../config/progressionLimits';
 import { ALL_CHARS_MAP, BASIC_CHARS, getActiveDrawPool } from '../data/chars';
-import { getElementCounterResult } from '../data/elements';
+import {
+  computeElementResonances,
+  ElementResonanceBonus,
+  getElementCounterResult
+} from '../data/elements';
 import { getAlmostLitIdioms, getLitIdioms } from '../data/idioms';
 import { formatCompactNum, MAX_TILE_TIER, TIER_STYLES } from '../data/palette';
 import { RELIC_POOL } from '../data/relics';
+import {
+  getSpellCooldownSec,
+  getSpellLevelMult,
+  IMMORTAL_SPELLS,
+  IMMORTAL_SPELLS_MAP,
+  resolveSpellEvolution,
+  SpellEvolutionStage,
+  SpellId
+} from '../data/spells';
 import { getRealmStage } from '../data/talents';
 import { applyArmorDamage, getWaveDefinition, WaveEnemyEntry } from '../data/waves';
 import { SoundEngine } from '../audio/SoundEngine';
@@ -132,6 +149,29 @@ export class BattleSession {
   public wallBarrierTimer = 0;
   public idiomAmpStacks = 0;
 
+  // v4.2 四大本命仙法 + 乾坤灵铲 + 五行 3/5 共鸣 + 云游散仙奇遇 + 单局法宝限次
+  public spellCooldowns: Record<SpellId, number> = {
+    spell_thunder: 0,
+    spell_frost: 0,
+    spell_aegis: 0,
+    spell_domain: 0
+  };
+  public spellGcdTimer = 0;
+  public domainBuffTimer = 0;
+  public domainSpeedBonus = 0;
+  public domainDmgBonus = 0;
+  public domainTrueStrike = false;
+  public shovelCount = 1;
+  public thunderUsedInRun = 0;
+  public ascendUsedInRun = 0;
+  public elementResonance: ElementResonanceBonus = computeElementResonances([]);
+  public pendingEncounterChoices: Array<{
+    id: string;
+    title: string;
+    desc: string;
+    tag: string;
+  }> | null = null;
+
   // 弹窗、新手引导与【转发/激励助阵复活】状态
   public tutorialStep: 0 | 1 | 2 | 3 | 4 = 0;
   public pendingRelicChoices: RelicConfig[] | null = null;
@@ -229,6 +269,23 @@ export class BattleSession {
     this.idiomCursor = 0;
     this.wallBarrierTimer = 0;
     this.idiomAmpStacks = 0;
+
+    // v4.2 重置本命仙法、乾坤灵铲、单局法宝限次与云游散仙奇遇
+    this.spellCooldowns = {
+      spell_thunder: 0,
+      spell_frost: 0,
+      spell_aegis: 0,
+      spell_domain: 0
+    };
+    this.spellGcdTimer = 0;
+    this.domainBuffTimer = 0;
+    this.domainSpeedBonus = 0;
+    this.domainDmgBonus = 0;
+    this.domainTrueStrike = false;
+    this.shovelCount = 1;
+    this.thunderUsedInRun = 0;
+    this.ascendUsedInRun = 0;
+    this.pendingEncounterChoices = null;
 
     this.runEnded = false;
     this.victory = false;
@@ -727,11 +784,244 @@ export class BattleSession {
   unlockNextBoardCellBySpirit(): boolean {
     const next = this.board.getNextLockedCell();
     if (!next) return false;
+    // v4.2 优先消耗【乾坤灵铲】开格并触发挖格盲盒（地脉阵眼/灵石矿/上古残宝）
+    if (this.shovelCount > 0) {
+      return this.unlockCellWithShovel(next);
+    }
     if (this.spiritStones < BALANCE_CONSTANTS.UNLOCK_CELL_COST) return false;
+    this.board.clearUndoBackup();
     this.spiritStones -= BALANCE_CONSTANTS.UNLOCK_CELL_COST;
     next.unlocked = true;
     this.sound.playJadePlace();
     return true;
+  }
+
+  /** v4.2 乾坤灵铲破封锁格：62%常规 / 20%地脉阵眼 / 12%灵石矿 / 6%上古残宝（每日同题同种子完全公平） */
+  unlockCellWithShovel(cell: BoardCell): boolean {
+    if (cell.unlocked || this.shovelCount <= 0) return false;
+    this.board.clearUndoBackup();
+    this.shovelCount -= 1;
+    cell.unlocked = true;
+    this.sound.playMerge(false);
+
+    const roll = this.rng.next();
+    const veinCount = this.board.cells.filter((c) => Boolean(c.veinBuff)).length;
+    const cx = (cell.col + 0.5) / 5;
+    const cy = (cell.row + 0.5) / 5;
+
+    if (roll < 0.2 && veinCount < PROGRESSION_CONFIG.maxSpiritVeinsPerRun) {
+      const kinds: Array<'speed' | 'crit' | 'power'> = ['speed', 'crit', 'power'];
+      const pickedVein = this.rng.pick(kinds);
+      cell.veinBuff = pickedVein;
+      const veinLabel =
+        pickedVein === 'speed' ? '疾风阵眼(攻速+25%)' : pickedVein === 'crit' ? '破军阵眼(暴伤+35%)' : '灵脉阵眼(攻+25%)';
+      this.visualEvents.push({
+        kind: 'furnace_nova',
+        x: 0.5,
+        y: 0.88,
+        text: `乾坤灵铲挖出【${veinLabel}】!`,
+        color: '#D97706'
+      });
+    } else if (roll < 0.32) {
+      const bonus = Math.round(60 + this.wave * 2.5);
+      this.spiritStones += bonus;
+      this.visualEvents.push({
+        kind: 'float_text',
+        x: cx,
+        y: 1.05 + cy * 0.2,
+        text: `挖出灵石矿 +${bonus}`,
+        color: '#D97706'
+      });
+    } else if (roll < 0.38) {
+      const charKey = this.rng.next() < 0.45 ? 'wildcard_dao' : this.rng.pick(BASIC_CHARS).key;
+      cell.tile = {
+        uid: createTileUid(),
+        charKey,
+        tier: 2,
+        attackCooldown: 0.15,
+        produceTimer: 0,
+        mergeAnimTimer: 0.38,
+        blessSpeedBonus: 0
+      };
+      this.visualEvents.push({
+        kind: 'furnace_nova',
+        x: 0.5,
+        y: 0.88,
+        text: `挖出上古残宝【Lv.2 ${ALL_CHARS_MAP[charKey]?.hanzi ?? '道'}】!`,
+        color: '#C83E37'
+      });
+      this.refreshIdioms();
+    }
+    return true;
+  }
+
+  /** v4.2 局内「境界威压」：高境压低境 +12%/境（上限+100%），低境绝不硬锁 */
+  getRealmSuppressionRatio(): number {
+    if (this.isTalentsFrozen()) return 0;
+    const recRealm = getRecommendedRealmIndexForWave(this.wave);
+    const diff = this.save.data.realmIndex - recRealm;
+    if (diff <= 0) return 0;
+    return Math.min(1.0, diff * 0.12);
+  }
+
+  /** v4.2 获取四大本命仙法实时状态（每日渡劫公平榜强制锁定为全服统一 Lv.1 双基础诀） */
+  getSpellRuntimeState(id: SpellId): {
+    unlocked: boolean;
+    level: number;
+    evo: SpellEvolutionStage;
+    cdLeft: number;
+    maxCd: number;
+    ready: boolean;
+  } {
+    const cfg = IMMORTAL_SPELLS_MAP[id];
+    const frozen = this.isTalentsFrozen();
+    const level = frozen ? (cfg.dailyFairEnabled ? 1 : 0) : this.save.getSpellLevel(id);
+    const realmIdx = frozen ? 0 : this.save.data.realmIndex;
+    const evo = resolveSpellEvolution(id, realmIdx);
+    const maxCd = getSpellCooldownSec(id, Math.max(1, level));
+    const cdLeft = Math.max(0, this.spellCooldowns[id] ?? 0);
+    return {
+      unlocked: level > 0,
+      level,
+      evo,
+      cdLeft,
+      maxCd,
+      ready: level > 0 && cdLeft <= 0 && this.spellGcdTimer <= 0
+    };
+  }
+
+  /** v4.2 施放四大本命仙法（1.2s 公共 GCD + 12s 冷却硬下限 + 真伤封顶 totalBoardAtk×18） */
+  castImmortalSpell(id: SpellId): boolean {
+    if (this.runEnded || this.paused || this.pendingRevivePrompt) return false;
+    const st = this.getSpellRuntimeState(id);
+    if (!st.ready) return false;
+
+    this.spellCooldowns[id] = st.maxCd;
+    this.spellGcdTimer = PROGRESSION_CONFIG.spellGlobalCooldownSec;
+    const lvMult = getSpellLevelMult(st.level);
+    const evo = st.evo;
+
+    let totalBoardAtk = 40;
+    for (const c of this.board.cells) {
+      const live = this.getTileLiveStats(c);
+      if (live) totalBoardAtk += live.finalAtk;
+    }
+
+    this.sound.playUltimateChord();
+
+    if (id === 'spell_thunder') {
+      const maxTrueDmgCap = totalBoardAtk * 18;
+      for (const e of this.enemies) {
+        // 雷法优先击碎 Boss 护体罡气盾
+        if ((e.aegisShield ?? 0) > 0) {
+          e.aegisShield = 0;
+        }
+        const pctTrue =
+          e.trait === 'boss' && evo.extraValue > 0
+            ? Math.min(maxTrueDmgCap, e.hp * evo.extraValue)
+            : 0;
+        const dmg = totalBoardAtk * evo.powerScale * lvMult + pctTrue;
+        if (evo.stage >= 4) {
+          this.applyFreezeWithImmunity(e, 1.2);
+        }
+        this.damageEnemy(e, dmg, 'thunder', evo.stage >= 3, evo.secondaryValue, true);
+      }
+    } else if (id === 'spell_frost') {
+      let interrupted = false;
+      for (const e of this.enemies) {
+        this.applyFreezeWithImmunity(e, evo.secondaryValue);
+        e.slowTimer = Math.max(e.slowTimer, evo.extraValue);
+        e.slowRatio = 0.45;
+        if (evo.stage >= 5) {
+          e.dodgeRate = 0;
+        }
+        if (evo.stage >= 6) {
+          e.armor = Math.round(e.armor * 0.2);
+        }
+        // 打断 301+ 关 Boss 2 秒天魔蓄力读条！
+        if ((e.chargeTimer ?? 0) > 0) {
+          e.chargeTimer = 0;
+          interrupted = true;
+        }
+        const dmg = totalBoardAtk * evo.powerScale * lvMult;
+        this.damageEnemy(e, dmg, 'ice', false, 0.25, evo.stage >= 5);
+      }
+      if (interrupted) {
+        this.spiritStones += 60;
+        this.visualEvents.push({
+          kind: 'furnace_nova',
+          x: 0.5,
+          y: 0.42,
+          text: '破招成功！打断天魔蓄力 +60灵石',
+          color: '#2F6FD0'
+        });
+      }
+    } else if (id === 'spell_aegis') {
+      const healRatio = Math.min(0.65, evo.powerScale * (1 + (st.level - 1) * 0.03));
+      const shieldRatio = Math.min(0.85, evo.secondaryValue * (1 + (st.level - 1) * 0.03));
+      this.furnace.healByMaxRatio(healRatio);
+      this.furnace.addShield(Math.round(this.furnace.maxHp * shieldRatio));
+      // 清除封格与震退近身妖兽
+      if (evo.stage >= 3) {
+        for (const c of this.board.cells) {
+          if (c.tile) c.tile.sealedTimer = 0;
+        }
+      }
+      for (const e of this.enemies) {
+        if (evo.stage >= 2 && !this.isWaveEnraged && e.trait !== 'boss') {
+          e.knockbackVel = Math.max(e.knockbackVel, 0.24);
+        }
+        if (evo.stage >= 5 && evo.extraValue >= 3) {
+          this.damageEnemy(e, totalBoardAtk * evo.extraValue * lvMult, 'metal', true, 0.4, true);
+        }
+      }
+    } else if (id === 'spell_domain') {
+      this.domainBuffTimer = evo.extraValue;
+      this.domainSpeedBonus = evo.powerScale * (1 + (st.level - 1) * 0.025);
+      this.domainDmgBonus = evo.secondaryValue * (1 + (st.level - 1) * 0.04);
+      this.domainTrueStrike = evo.stage >= 3;
+      if (evo.stage >= 5) {
+        this.idiomCooldown = Math.max(1.5, this.idiomCooldown * 0.55);
+      }
+      if (evo.stage >= 6) {
+        this.spiritStones += 80;
+      }
+    }
+
+    this.visualEvents.push({
+      kind: 'idiom_cast',
+      x: 0.5,
+      y: 0.46,
+      idiomName: `仙法·${evo.name}`,
+      color: evo.color
+    });
+    return true;
+  }
+
+  /** v4.2 选择云游散仙奇遇（3选1，可跳过） */
+  chooseEncounter(choiceId: string): void {
+    if (!this.pendingEncounterChoices) return;
+    if (choiceId === 'enc_blood_upgrade') {
+      const costHp = Math.floor(this.furnace.hp * 0.15);
+      if (this.furnace.hp > costHp + 5) {
+        this.furnace.hp -= costHp;
+        this.upgradeLowestTiles(2);
+      }
+    } else if (choiceId === 'enc_shovel_to_brush') {
+      if (this.shovelCount > 0) {
+        this.shovelCount -= 1;
+        this.brushCount = Math.min(12, this.brushCount + 1);
+        this.spiritStones += 80;
+      } else {
+        this.spiritStones += 60;
+      }
+    } else if (choiceId === 'enc_meditate') {
+      this.shovelCount += 1;
+      this.furnace.healByMaxRatio(0.2);
+    }
+    this.pendingEncounterChoices = null;
+    this.sound.playMerge(true);
+    this.refreshIdioms();
   }
 
   triggerAutoMergeBasic(): number {
@@ -788,9 +1078,17 @@ export class BattleSession {
     return true;
   }
 
-  /** 施放万宝仙阁通用主动法宝：【紫霄神雷符】（每日同题公平模式禁用） */
+  /** 施放万宝仙阁通用主动法宝：【紫霄神雷符】（每日同题公平模式禁用，单局限 3 次） */
   castThunderTalisman(): boolean {
-    if (this.runEnded || this.isTalentsFrozen() || !this.save.consumeThunderTalisman()) return false;
+    if (
+      this.runEnded ||
+      this.isTalentsFrozen() ||
+      this.thunderUsedInRun >= PROGRESSION_CONFIG.maxThunderTalismanPerRun ||
+      !this.save.consumeThunderTalisman()
+    ) {
+      return false;
+    }
+    this.thunderUsedInRun += 1;
     this.sound.playUltimateChord();
 
     let totalBoardAtk = 50;
@@ -815,15 +1113,22 @@ export class BattleSession {
     return true;
   }
 
-  /** 施放万宝仙阁高阶奇珍：【鸿蒙升阶神石】（每日同题公平模式禁用） */
+  /** 施放万宝仙阁高阶奇珍：【鸿蒙升阶神石】（每日同题公平模式禁用，单局限 2 次） */
   useAscendStone(): boolean {
-    if (this.runEnded || this.isTalentsFrozen()) return false;
+    if (
+      this.runEnded ||
+      this.isTalentsFrozen() ||
+      this.ascendUsedInRun >= PROGRESSION_CONFIG.maxAscendStonePerRun
+    ) {
+      return false;
+    }
     this.board.clearUndoBackup();
     const candidates = this.board.cells
       .filter((c) => c.tile && c.tile.tier < MAX_TILE_TIER)
       .sort((a, b) => b.tile!.tier - a.tile!.tier);
     if (candidates.length === 0) return false;
     if (!this.save.consumeAscendStone()) return false;
+    this.ascendUsedInRun += 1;
 
     const target =
       this.inspectedCell?.tile && this.inspectedCell.tile.tier < MAX_TILE_TIER
@@ -935,6 +1240,15 @@ export class BattleSession {
     for (const idm of lit) {
       this.save.unlockIdiom(idm.id);
     }
+    // v4.2 同步刷新五行 3/5 同源共鸣
+    const elems: ElementType[] = [];
+    for (const c of this.board.cells) {
+      if (c.tile) {
+        const cfg = ALL_CHARS_MAP[c.tile.charKey];
+        if (cfg) elems.push(cfg.element);
+      }
+    }
+    this.elementResonance = computeElementResonances(elems);
   }
 
   getActiveBoss(): EnemyUnit | undefined {
@@ -987,6 +1301,7 @@ export class BattleSession {
       this.runEnded ||
       this.paused ||
       this.pendingRelicChoices ||
+      this.pendingEncounterChoices ||
       this.brushChoices ||
       this.pendingRevivePrompt
     ) {
@@ -997,6 +1312,22 @@ export class BattleSession {
     this.furnace.update(dt);
     if (this.wallBarrierTimer > 0) {
       this.wallBarrierTimer = Math.max(0, this.wallBarrierTimer - dt);
+    }
+    if (this.spellGcdTimer > 0) {
+      this.spellGcdTimer = Math.max(0, this.spellGcdTimer - dt);
+    }
+    for (const sp of IMMORTAL_SPELLS) {
+      if (this.spellCooldowns[sp.id] > 0) {
+        this.spellCooldowns[sp.id] = Math.max(0, this.spellCooldowns[sp.id] - dt);
+      }
+    }
+    if (this.domainBuffTimer > 0) {
+      this.domainBuffTimer = Math.max(0, this.domainBuffTimer - dt);
+      if (this.domainBuffTimer <= 0) {
+        this.domainSpeedBonus = 0;
+        this.domainDmgBonus = 0;
+        this.domainTrueStrike = false;
+      }
     }
 
     // 单波持续满 45 秒仍未肃清 -> 触发【天魔狂暴】（免控破墙高速冲炉，彻底根治永冻挂机不死循环！）
@@ -1056,7 +1387,13 @@ export class BattleSession {
           burnTimer: 0,
           burnDps: 0,
           hitFlashTimer: 0,
-          knockbackVel: 0
+          knockbackVel: 0,
+          aegisShield: 0,
+          aegisMaxShield: entry.trait === 'boss' && this.wave >= 51 ? Math.round(entry.baseHp * 0.12) : 0,
+          aegisCooldown: entry.trait === 'boss' && this.wave >= 51 ? 8 : 999,
+          chargeTimer: 0,
+          chargeDuration: 2.0,
+          chargeCooldown: entry.trait === 'boss' && this.wave >= 301 ? 13 : 999
         });
       }
     }
@@ -1189,7 +1526,21 @@ export class BattleSession {
 
       const liuyunSpeedBonus = this.isTalentsFrozen() ? 0 : this.save.data.talents.liuyun * 0.012;
       const temperSpeedBonus = this.temperLevel * 0.025;
-      let speedMult = 1 + buffs.atkSpeedBonus + tile.blessSpeedBonus + liuyunSpeedBonus + temperSpeedBonus;
+      // 红队保险栓：地脉阵眼 + 五行3/5共鸣 + 剑域仙法 + 阵字统一进入加法池，并硬封顶 3.8× 攻速！
+      const veinSpeed = cell.veinBuff === 'speed' ? 0.25 : 0;
+      const veinDmgMult = cell.veinBuff === 'power' ? 1.25 : 1.0;
+      const veinCritBonus = cell.veinBuff === 'crit' ? 0.35 : 0;
+      const domainDmgMult = this.domainBuffTimer > 0 ? 1 + this.domainDmgBonus : 1.0;
+
+      let speedMult =
+        1 +
+        buffs.atkSpeedBonus +
+        tile.blessSpeedBonus +
+        liuyunSpeedBonus +
+        temperSpeedBonus +
+        veinSpeed +
+        this.elementResonance.atkSpeedBonus +
+        (this.domainBuffTimer > 0 ? this.domainSpeedBonus : 0);
       if (
         this.activeRelics.includes('relic_sword_haste') &&
         (tile.charKey === 'jian' ||
@@ -1200,11 +1551,20 @@ export class BattleSession {
       ) {
         speedMult += 0.3;
       }
+      speedMult = Math.min(PROGRESSION_CONFIG.maxAttackSpeedMult, speedMult);
 
       tile.attackCooldown -= dt * speedMult;
       if (tile.attackCooldown <= 0) {
         tile.attackCooldown = cfg.atkInterval;
-        this.fireTileAttack(cell, tile, finalAtk, critRate, critMult, armorPen, trueStrike);
+        this.fireTileAttack(
+          cell,
+          tile,
+          Math.round(finalAtk * veinDmgMult * domainDmgMult),
+          Math.min(0.95, critRate + this.elementResonance.critRateBonus),
+          critMult + veinCritBonus,
+          Math.min(0.95, armorPen + this.elementResonance.armorPenBonus),
+          trueStrike || this.domainTrueStrike
+        );
       }
     }
   }
@@ -1702,6 +2062,14 @@ export class BattleSession {
         : counterRes.mult;
 
     if (e.freezeTimer > 0) mult += 0.4;
+    if (e.slowTimer > 0 && this.elementResonance.slowedDmgBonus > 0) {
+      mult += this.elementResonance.slowedDmgBonus;
+    }
+    // v4.2 局内「境界威压」：高境压低境对非Boss/Boss分别生效（绝不对低境做硬锁减伤！）
+    const suppressRatio = this.getRealmSuppressionRatio();
+    if (suppressRatio > 0) {
+      mult += e.trait === 'boss' ? suppressRatio * 0.45 : suppressRatio;
+    }
     if (
       (e.slowTimer > 0 || e.freezeTimer > 0 || e.burnTimer > 0) &&
       this.activeRelics.includes('relic_ice_shatter')
@@ -1715,6 +2083,28 @@ export class BattleSession {
       1,
       Math.round(applyArmorDamage(rawDmg * mult, e.armor, armorPen + extraPen))
     );
+
+    // v4.2 Boss 护体罡气盾：优先吸收伤害，雷系/破甲可造成 2.2x 破盾！
+    if ((e.aegisShield ?? 0) > 0) {
+      const shieldBreakMult = atkElem === 'thunder' || armorPen >= 0.3 ? 2.2 : 1.0;
+      const shieldHit = Math.round(finalDmg * shieldBreakMult);
+      if (shieldHit >= (e.aegisShield ?? 0)) {
+        const overflow = Math.round((shieldHit - (e.aegisShield ?? 0)) / shieldBreakMult);
+        e.aegisShield = 0;
+        finalDmg = overflow;
+        this.visualEvents.push({
+          kind: 'float_text',
+          x: e.x,
+          y: e.y - 0.04,
+          text: '罡气破盾!',
+          color: '#7C3AED'
+        });
+      } else {
+        e.aegisShield = (e.aegisShield ?? 0) - shieldHit;
+        e.hitFlashTimer = 0.06;
+        return true;
+      }
+    }
 
     // 【斩 / 戮 / 帝】庚金斩魄：断头斩仙诀可抬升斩杀线至 38%，对残血 Boss 造成高额处决暴击！
     const hasExecRelic = this.activeRelics.includes('relic_execute_edge');
@@ -1806,7 +2196,55 @@ export class BattleSession {
 
       if (e.burnTimer > 0) {
         e.burnTimer -= dt;
-        e.hp -= e.burnDps * dt;
+        e.hp -= e.burnDps * this.elementResonance.burnDmgMult * dt;
+      }
+
+      // v4.2 51+ 关 Boss 护体罡气盾周期生成 + 301+ 关 2 秒天魔蓄力读条（红队保证不打断也不即死）
+      if (e.trait === 'boss' && e.hp > 0 && e.freezeTimer <= 0) {
+        if ((e.aegisMaxShield ?? 0) > 0 && (e.aegisShield ?? 0) <= 0) {
+          e.aegisCooldown = (e.aegisCooldown ?? 18) - dt;
+          if (e.aegisCooldown <= 0) {
+            e.aegisCooldown = 18;
+            e.aegisShield = e.aegisMaxShield;
+            this.visualEvents.push({
+              kind: 'float_text',
+              x: e.x,
+              y: e.y - 0.04,
+              text: '护体罡气盾!',
+              color: '#7C3AED'
+            });
+          }
+        }
+        if (this.wave >= 301) {
+          if ((e.chargeTimer ?? 0) > 0) {
+            e.chargeTimer = Math.max(0, (e.chargeTimer ?? 0) - dt);
+            if (e.chargeTimer <= 0) {
+              // 蓄力完成：对丹炉造成温和 22% 伤害（绝不即死），鼓励看红条用冰/时空打断
+              const blastDmg = Math.max(15, Math.round(this.furnace.maxHp * 0.22));
+              this.furnace.takeDamage(blastDmg);
+              this.visualEvents.push({
+                kind: 'furnace_nova',
+                x: 0.5,
+                y: 0.9,
+                text: `天魔绝技命中 -${formatCompactNum(blastDmg)}`,
+                color: '#C83E37'
+              });
+            }
+          } else {
+            e.chargeCooldown = (e.chargeCooldown ?? 16) - dt;
+            if (e.chargeCooldown <= 0) {
+              e.chargeCooldown = 16;
+              e.chargeTimer = e.chargeDuration ?? 2.0;
+              this.visualEvents.push({
+                kind: 'float_text',
+                x: e.x,
+                y: e.y - 0.05,
+                text: '⚠️蓄力中·速用冰/时打断!',
+                color: '#C83E37'
+              });
+            }
+          }
+        }
       }
 
       if (e.hp <= 0) {
@@ -2014,6 +2452,19 @@ export class BattleSession {
       this.board.unlockNextCells(2);
     }
 
+    // v4.2 乾坤灵铲掉落（前 10 关控量每 2 波掉 1 把，10 关后每 3 波掉 1 把，防过早挖满）
+    const hasLocked = this.board.cells.some((c) => !c.unlocked);
+    if (hasLocked && ((clearedWave <= 10 && clearedWave % 2 === 0) || (clearedWave > 10 && clearedWave % 3 === 0))) {
+      this.shovelCount += 1;
+      this.visualEvents.push({
+        kind: 'float_text',
+        x: 0.5,
+        y: 0.86,
+        text: '获得【乾坤灵铲×1】可点锁格挖宝！',
+        color: '#D97706'
+      });
+    }
+
     if (clearedWave % 5 === 0) {
       if (this.brushCount < 10) {
         this.brushCount += 1;
@@ -2024,6 +2475,28 @@ export class BattleSession {
         (r) => r.instantEffect || r.stackable || !this.activeRelics.includes(r.id)
       );
       this.pendingRelicChoices = this.rng.shuffle(available).slice(0, 3);
+    } else if (clearedWave >= 8 && clearedWave % 10 === 8) {
+      // v4.2 云游散仙奇遇（与 5 关仙缘错开，风险-收益 3 选 1）
+      this.pendingEncounterChoices = [
+        {
+          id: 'enc_blood_upgrade',
+          title: '以血祭剑',
+          tag: '高风险高回报',
+          desc: '献祭丹炉 15% 当前血量，令场上 2 枚低阶字块直接突破 +1 阶！'
+        },
+        {
+          id: 'enc_shovel_to_brush',
+          title: '以铲换笔',
+          tag: '定向改命',
+          desc: '消耗 1 把乾坤灵铲（无铲则获60灵石），换取【朱砂灵笔×1】+ 80 灵石'
+        },
+        {
+          id: 'enc_meditate',
+          title: '稳健打坐',
+          tag: '稳中求进',
+          desc: '无损获赠【乾坤灵铲×1】，并为护宗丹炉回复 20% 最大生命'
+        }
+      ];
     }
 
     this.setupWave(clearedWave + 1);
@@ -2108,11 +2581,16 @@ export class BattleSession {
       idiomAmpStacks: this.idiomAmpStacks,
       extraAegisCharges: this.furnace.extraAegisCharges,
       supplyUsedInRun: this.supplyUsedInRun,
+      shovelCount: this.shovelCount,
+      thunderUsedInRun: this.thunderUsedInRun,
+      ascendUsedInRun: this.ascendUsedInRun,
+      spellCooldowns: { ...this.spellCooldowns },
       cells: this.board.cells.map((c) => ({
         row: c.row,
         col: c.col,
         unlocked: c.unlocked,
-        tile: c.tile ? { ...c.tile } : null
+        tile: c.tile ? { ...c.tile } : null,
+        veinBuff: c.veinBuff
       }))
     };
   }
@@ -2138,6 +2616,15 @@ export class BattleSession {
     this.soulHarvestStacks = snap.soulHarvestStacks ?? 0;
     this.idiomAmpStacks = snap.idiomAmpStacks ?? 0;
     this.supplyUsedInRun = Boolean(snap.supplyUsedInRun);
+    this.shovelCount = snap.shovelCount ?? 1;
+    this.thunderUsedInRun = snap.thunderUsedInRun ?? 0;
+    this.ascendUsedInRun = snap.ascendUsedInRun ?? 0;
+    this.spellCooldowns = {
+      spell_thunder: snap.spellCooldowns?.spell_thunder ?? 0,
+      spell_frost: snap.spellCooldowns?.spell_frost ?? 0,
+      spell_aegis: snap.spellCooldowns?.spell_aegis ?? 0,
+      spell_domain: snap.spellCooldowns?.spell_domain ?? 0
+    };
 
     this.board.reset();
     for (const savedCell of snap.cells) {
@@ -2145,6 +2632,7 @@ export class BattleSession {
       if (cell) {
         cell.unlocked = savedCell.unlocked;
         cell.tile = savedCell.tile ? { ...savedCell.tile } : null;
+        cell.veinBuff = savedCell.veinBuff;
       }
     }
     this.runEnded = false;

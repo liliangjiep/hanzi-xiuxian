@@ -1,3 +1,4 @@
+import { ERA_CURVE_SEGMENTS } from '../config/progressionLimits';
 import { BossRank, BossSpriteKey, ElementType, EnemyTrait } from '../core/types';
 import { ELEMENT_META, getWeaknessHint } from './elements';
 
@@ -126,24 +127,28 @@ const CYCLE_ELEMENTS: ElementType[] = ['wind', 'metal', 'ice', 'fire', 'thunder'
  * - 纪元三（751~1500 洪荒道祖）：50 关【太古堕仙剑帝】、100 关及 1500 终焉【鸿蒙天道魔祖】
  */
 export function getWaveDefinition(wave: number): WaveDefinition {
-  // 三纪元平滑指数曲线（适配 1~1500 关、18重境界、Lv.9鸿蒙字与满级道基，彻底消除101~300关断崖与千关天文死局）
+  // 三纪元平滑指数曲线（由 progressionLimits.ts 统一配置驱动，配合 v4.2 四大仙法温和上调中后期难度）
   let stageMult = 1;
   if (wave > 100 && wave <= 300) {
-    // 凡尘后期→大乘飞升（100->300关约平滑抬升 10.9 倍）
     stageMult = Math.pow(1.012, wave - 100);
   } else if (wave > 300 && wave <= 750) {
-    // 仙界真魔纪元（300->750关累计约 201 倍）
     stageMult = Math.pow(1.012, 200) * Math.pow(1.0065, wave - 300);
   } else if (wave > 750) {
-    // 洪荒道祖纪元（750->1500关累计约 3450 倍，终焉魔祖约14亿血，满配道祖可在45s狂暴前凭克制与神通斩杀）
     stageMult =
       Math.pow(1.012, 200) *
       Math.pow(1.0065, 450) *
       Math.pow(1.0038, Math.min(750, wave - 750));
   }
+  const seg =
+    ERA_CURVE_SEGMENTS.find((s) => wave >= s.startWave && wave <= s.endWave) ??
+    ERA_CURVE_SEGMENTS[ERA_CURVE_SEGMENTS.length - 1];
+  const v42Mult = seg ? seg.v42DifficultyMult : 1.0;
+
   const speedCapMult = wave > 50 ? Math.min(1.65, 1 + (wave - 50) * 0.006) : 1;
   const effWave = Math.min(120, wave);
-  const hpBase = Math.round((28 + effWave * 16 + Math.pow(effWave, 1.78) * 2.7) * stageMult);
+  const hpBase = Math.round(
+    (28 + effWave * 16 + Math.pow(effWave, 1.78) * 2.7) * stageMult * v42Mult
+  );
   const bountyScale = 1 + Math.floor(wave / 40) * 0.35;
 
   // ==================== 1. 每 100 关（100/200...1500）纪元主宰大 Boss ====================

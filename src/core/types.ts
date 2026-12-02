@@ -106,12 +106,16 @@ export interface TileInstance {
   sealedTimer?: number; // 受仙界Boss【紫微堕仙剑帝】剑气封印短暂休眠计时
 }
 
+export type SpiritVeinKind = 'speed' | 'crit' | 'power';
+
 export interface BoardCell {
   row: number;
   col: number;
   unlocked: boolean;
   isFrontRow: boolean;
   tile: TileInstance | null;
+  /** 由乾坤灵铲挖出的地脉阵眼格（单局最多 3 个，走加法增益池） */
+  veinBuff?: SpiritVeinKind;
 }
 
 export interface CellBuffSummary {
@@ -154,6 +158,14 @@ export interface EnemyUnit {
   burnDps: number;
   hitFlashTimer: number;
   knockbackVel: number;
+  /** v4.2 Boss 护体罡气盾（需雷法/破甲击碎） */
+  aegisShield?: number;
+  aegisMaxShield?: number;
+  aegisCooldown?: number;
+  /** v4.2 301+ 关纪元 Boss 2 秒天魔蓄力读条（可用冰/时空仙法打断） */
+  chargeTimer?: number;
+  chargeDuration?: number;
+  chargeCooldown?: number;
 }
 
 export interface Projectile {
@@ -245,10 +257,15 @@ export interface BattleSnapshot {
   idiomAmpStacks?: number;
   extraAegisCharges?: number;
   supplyUsedInRun?: boolean;
+  shovelCount?: number;
+  thunderUsedInRun?: number;
+  ascendUsedInRun?: number;
+  spellCooldowns?: Record<string, number>;
   cells: Array<{
     row: number;
     col: number;
     unlocked: boolean;
     tile: TileInstance | null;
+    veinBuff?: SpiritVeinKind;
   }>;
 }

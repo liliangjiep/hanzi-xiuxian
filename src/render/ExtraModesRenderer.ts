@@ -14,6 +14,7 @@ import { ELEMENT_META } from '../data/elements';
 import { formatCompactNum, PALETTE, TIER_STYLES } from '../data/palette';
 import { PVP_ARENAS } from '../data/pvpArenas';
 import { SHOP_ITEMS } from '../data/shop';
+import { IMMORTAL_SPELLS } from '../data/spells';
 import { DIFFICULTY_TIERS, getRealmStage } from '../data/talents';
 import { AdManager } from '../platform/AdManager';
 import { IPlatformAdapter } from '../platform/IPlatformAdapter';
@@ -43,6 +44,7 @@ export type DrawPlaqueFn = (
 
 export class ExtraModesRenderer {
   private shopTab: 'items' | 'secret_chars' = 'secret_chars';
+  private shopPage = 0;
 
   // 个人论道 1v1 棋盘与拖拽状态
   public pvpArenaRect = { x: 12, y: 112, w: 351, h: 220 };
@@ -166,6 +168,7 @@ export class ExtraModesRenderer {
       regBtn(`shop_tab_${t.id}`, tx, tabY, tabW, 32, () => {
         this.sound.playClick();
         this.shopTab = t.id;
+        this.shopPage = 0;
       });
     });
 
@@ -270,13 +273,20 @@ export class ExtraModesRenderer {
       }
     });
 
-    // 7 件全模式通用核心法宝与高阶奇珍商品卡（紧凑自适应布局，支持境界解锁提示）
+    // 7 件全模式通用核心法宝与高阶奇珍商品卡（分页大卡片 + 双行清晰折行，杜绝文字横向压扁）
     const startY = giftY + giftH + 8;
-    const availH = h - startY - 10;
-    const gap = 5;
-    const cardH = Math.min(72, Math.floor((availH - gap * (SHOP_ITEMS.length - 1)) / SHOP_ITEMS.length));
+    const bottomSafe = Math.max(12, this.safeArea.bottom + 8);
+    const pagerH = 42;
+    const pageSize = 4;
+    const totalPages = Math.ceil(SHOP_ITEMS.length / pageSize);
+    const page = Math.min(this.shopPage, totalPages - 1);
+    const slice = SHOP_ITEMS.slice(page * pageSize, (page + 1) * pageSize);
 
-    SHOP_ITEMS.forEach((item, idx) => {
+    const listH = h - startY - bottomSafe - pagerH - 6;
+    const gap = 8;
+    const cardH = Math.min(102, Math.floor((listH - gap * 3) / 4));
+
+    slice.forEach((item, idx) => {
       const cy = startY + idx * (cardH + gap);
       const owned =
         item.id === 'item_brush'
@@ -288,14 +298,14 @@ export class ExtraModesRenderer {
       const canBuy = realmMet && !isFull && this.save.data.cultivation >= item.costCultivation;
 
       drawRoundedRect(ctx, 14, cy, w - 28, cardH, 10);
-      ctx.fillStyle = realmMet ? 'rgba(250, 246, 238, 0.96)' : 'rgba(235, 226, 211, 0.85)';
+      ctx.fillStyle = realmMet ? 'rgba(250, 246, 238, 0.96)' : 'rgba(235, 226, 211, 0.9)';
       ctx.fill();
       ctx.strokeStyle = canBuy ? PALETTE.gold : PALETTE.boardLine;
       ctx.lineWidth = canBuy ? 1.5 : 1.1;
       ctx.stroke();
 
-      const iconSz = Math.min(44, cardH - 12);
-      const ix = 22;
+      const iconSz = Math.min(54, cardH - 16);
+      const ix = 20;
       const iy = cy + (cardH - iconSz) / 2;
       if (item.id === 'item_brush') {
         const bImg = this.assets.get('spirit_brush');
@@ -317,31 +327,33 @@ export class ExtraModesRenderer {
         ctx.drawImage(surf, ix, iy, iconSz, iconSz);
       }
 
-      const btnW = 84;
-      const btnH = Math.min(34, cardH - 14);
+      const btnW = 86;
+      const btnH = 36;
       const bx = w - 22 - btnW;
       const by = cy + (cardH - btnH) / 2;
-      const tx = ix + iconSz + 8;
-      const maxTextW = bx - tx - 8;
+      const tx = ix + iconSz + 10;
+      const maxTextW = bx - tx - 10;
 
       ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
-      ctx.font = `bold 12px ${SERIF_FONT}`;
+      ctx.font = `bold 13.5px ${SERIF_FONT}`;
       ctx.fillStyle = PALETTE.inkChar;
       ctx.fillText(
-        `${item.name} (${owned}/${item.maxStack}) · ${item.usageTag}`,
+        `${item.name} (${owned}/${item.maxStack})`,
         tx,
-        cy + cardH * 0.32,
+        cy + 22,
         maxTextW
       );
 
-      ctx.font = `10px ${SERIF_FONT}`;
-      ctx.fillStyle = realmMet ? PALETTE.inkMuted : PALETTE.cinnabarDark;
-      ctx.fillText(
-        realmMet ? item.desc : `🔒 需突破至【${getRealmStage(reqRealm).badge}】境开启兑换 · ${item.desc}`,
+      ctx.font = `12px ${SERIF_FONT}`;
+      ctx.fillStyle = realmMet ? '#332C26' : '#7C2D12';
+      this.drawClampedTwoLines(
+        ctx,
+        realmMet ? item.desc : `需【${getRealmStage(reqRealm).badge}】境开启 · ${item.desc}`,
         tx,
-        cy + cardH * 0.7,
-        maxTextW
+        cy + 46,
+        maxTextW,
+        16
       );
 
       drawRoundedRect(ctx, bx, by, btnW, btnH, 8);
@@ -355,7 +367,7 @@ export class ExtraModesRenderer {
       ctx.stroke();
 
       ctx.textAlign = 'center';
-      ctx.font = `bold 11px ${SERIF_FONT}`;
+      ctx.font = `bold 12px ${SERIF_FONT}`;
       ctx.fillStyle = canBuy ? '#FAF6EE' : PALETTE.inkChar;
       const btnText = !realmMet
         ? `${getRealmStage(reqRealm).badge}境开`
@@ -380,10 +392,11 @@ export class ExtraModesRenderer {
       });
     });
 
+    this.renderShopPager(ctx, w, h - bottomSafe - 36, totalPages, regBtn);
     ctx.restore();
   }
 
-  /** 渲染【秘传真言字阁】：4枚修为参悟购买字（毒/斩/星/圣）+ 3枚跨模式破封字（魂/龙/帝），支持入池开关！ */
+  /** 渲染【秘传真言字阁】：每页 4 张高辨识度大卡片 + 双行自动折行介绍 */
   private renderSecretCharShopTab(
     ctx: CanvasRenderingContext2D,
     w: number,
@@ -391,11 +404,18 @@ export class ExtraModesRenderer {
     startY: number,
     regBtn: RegisterBtnFn
   ): void {
-    const availH = h - startY - 12;
-    const cardH = Math.min(76, Math.floor((availH - 6 * 6) / 7));
+    const bottomSafe = Math.max(12, this.safeArea.bottom + 8);
+    const pagerH = 42;
+    const pageSize = 4;
+    const totalPages = Math.ceil(SECRET_UNLOCK_CHARS.length / pageSize);
+    const page = Math.min(this.shopPage, totalPages - 1);
+    const slice = SECRET_UNLOCK_CHARS.slice(page * pageSize, (page + 1) * pageSize);
 
-    SECRET_UNLOCK_CHARS.forEach((cfg, idx) => {
-      const cy = startY + idx * (cardH + 6);
+    const listH = h - startY - bottomSafe - pagerH - 6;
+    const cardH = Math.min(122, Math.floor((listH - 3 * 8) / 4));
+
+    slice.forEach((cfg, idx) => {
+      const cy = startY + idx * (cardH + 8);
       const unlocked = this.save.data.unlockedChars.includes(cfg.key);
       const disabledInPool = this.save.data.disabledSecretChars.includes(cfg.key);
       const isShopBuy = cfg.unlockSource === 'shop_cultivation';
@@ -407,57 +427,57 @@ export class ExtraModesRenderer {
         this.save.data.cultivation >= (cfg.unlockCostCultivation ?? 0);
 
       drawRoundedRect(ctx, 14, cy, w - 28, cardH, 10);
-      ctx.fillStyle = unlocked ? '#FFFDF8' : 'rgba(243, 237, 226, 0.92)';
+      ctx.fillStyle = unlocked ? '#FFFDF8' : 'rgba(243, 237, 226, 0.95)';
       ctx.fill();
       ctx.strokeStyle = unlocked
         ? PALETTE.jadeGreen
         : canBuy
           ? PALETTE.cinnabar
           : PALETTE.boardLine;
-      ctx.lineWidth = unlocked || canBuy ? 1.6 : 1.1;
+      ctx.lineWidth = unlocked || canBuy ? 1.6 : 1.2;
       ctx.stroke();
 
-      const iconSz = Math.min(48, cardH - 12);
-      const ix = 22;
+      const iconSz = Math.min(60, cardH - 20);
+      const ix = 20;
       const iy = cy + (cardH - iconSz) / 2;
       const surf = this.tileCache.getTileSurface(cfg.key, unlocked ? 6 : 2, iconSz);
       ctx.save();
-      if (!unlocked) ctx.globalAlpha = 0.72;
+      if (!unlocked) ctx.globalAlpha = 0.85;
       ctx.drawImage(surf, ix, iy, iconSz, iconSz);
       ctx.restore();
 
       const btnW = 86;
-      const btnH = 34;
+      const btnH = 36;
       const bx = w - 22 - btnW;
       const by = cy + (cardH - btnH) / 2;
-      const tx = ix + iconSz + 8;
+      const tx = ix + iconSz + 10;
       const maxTextW = bx - tx - 8;
 
       ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
-      ctx.font = `bold 13px ${SERIF_FONT}`;
+      ctx.font = `bold 14px ${SERIF_FONT}`;
       ctx.fillStyle = PALETTE.inkChar;
       ctx.fillText(
         `【${cfg.hanzi}·${cfg.subtitle}】${cfg.roleLabel}`,
         tx,
-        cy + cardH * 0.27,
+        cy + 20,
         maxTextW
       );
 
-      ctx.font = `10.5px ${SERIF_FONT}`;
-      ctx.fillStyle = PALETTE.inkMuted;
-      ctx.fillText(cfg.desc, tx, cy + cardH * 0.54, maxTextW);
+      ctx.font = `11.5px ${SERIF_FONT}`;
+      ctx.fillStyle = '#332C26';
+      this.drawClampedTwoLines(ctx, cfg.desc, tx, cy + 43, maxTextW, 15.5);
 
-      ctx.font = `bold 10px ${SERIF_FONT}`;
-      ctx.fillStyle = unlocked ? PALETTE.jadeGreen : PALETTE.cinnabarDark;
+      ctx.font = `bold 11.5px ${SERIF_FONT}`;
+      ctx.fillStyle = unlocked ? '#065F46' : '#7C2D12';
       ctx.fillText(
         unlocked
           ? disabledInPool
-            ? '已领悟（当前暂不上阵，点击右侧启用）'
-            : '✓ 已领悟并编入三模式抽字灵池！'
-          : `解锁条件：${cfg.unlockRequirementText ?? ''}`,
+            ? '已领悟（暂歇，点右侧启用）'
+            : '✓ 已领悟并编入抽字灵池'
+          : `${cfg.unlockRequirementText ?? ''}`,
         tx,
-        cy + cardH * 0.8,
+        cy + cardH - 17,
         maxTextW
       );
 
@@ -474,8 +494,8 @@ export class ExtraModesRenderer {
       ctx.stroke();
 
       ctx.textAlign = 'center';
-      ctx.font = `bold 11px ${SERIF_FONT}`;
-      ctx.fillStyle = canBuy ? '#FAF6EE' : unlocked ? '#065F46' : PALETTE.inkMuted;
+      ctx.font = `bold 12px ${SERIF_FONT}`;
+      ctx.fillStyle = canBuy ? '#FAF6EE' : unlocked ? '#065F46' : PALETTE.inkChar;
 
       let btnLabel = '';
       if (unlocked) {
@@ -517,6 +537,90 @@ export class ExtraModesRenderer {
           this.showToast(`修为不足 ${cfg.unlockCostCultivation}，闯三大模式或领悬赏可快速积累`);
         }
       });
+    });
+
+    this.renderShopPager(ctx, w, h - bottomSafe - 36, totalPages, regBtn);
+  }
+
+  private drawClampedTwoLines(
+    ctx: CanvasRenderingContext2D,
+    text: string,
+    x: number,
+    firstLineY: number,
+    maxWidth: number,
+    lineHeight: number
+  ): void {
+    let line1 = '';
+    let restIdx = text.length;
+    for (let i = 0; i < text.length; i++) {
+      const test = line1 + text[i];
+      if (ctx.measureText(test).width > maxWidth && line1.length > 0) {
+        restIdx = i;
+        break;
+      }
+      line1 = test;
+    }
+    ctx.fillText(line1, x, firstLineY);
+    if (restIdx < text.length) {
+      let line2 = text.slice(restIdx);
+      while (line2.length > 1 && ctx.measureText(`${line2}…`).width > maxWidth) {
+        line2 = line2.slice(0, -1);
+      }
+      if (line2.length < text.length - restIdx) line2 += '…';
+      ctx.fillText(line2, x, firstLineY + lineHeight);
+    }
+  }
+
+  private renderShopPager(
+    ctx: CanvasRenderingContext2D,
+    w: number,
+    pageY: number,
+    totalPages: number,
+    regBtn: RegisterBtnFn
+  ): void {
+    if (totalPages <= 1) return;
+    const curPage = Math.min(this.shopPage, totalPages - 1);
+    const btnW = 88;
+    const btnH = 34;
+    const prevX = w / 2 - 126;
+    const nextX = w / 2 + 38;
+
+    drawRoundedRect(ctx, prevX, pageY, btnW, btnH, 8);
+    ctx.fillStyle = curPage > 0 ? PALETTE.boardSlotBg : 'rgba(221, 209, 188, 0.55)';
+    ctx.fill();
+    ctx.strokeStyle = PALETTE.boardLine;
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = `bold 12.5px ${SERIF_FONT}`;
+    ctx.fillStyle = curPage > 0 ? PALETTE.inkChar : PALETTE.inkSubtle;
+    ctx.fillText('◀ 上一页', prevX + btnW / 2, pageY + btnH / 2);
+    regBtn('shop_prev_page', prevX, pageY, btnW, btnH, () => {
+      if (curPage > 0) {
+        this.sound.playClick();
+        this.shopPage = curPage - 1;
+      }
+    });
+
+    ctx.font = `bold 13px ${SERIF_FONT}`;
+    ctx.fillStyle = PALETTE.inkChar;
+    ctx.fillText(`${curPage + 1} / ${totalPages}`, w / 2, pageY + btnH / 2);
+
+    drawRoundedRect(ctx, nextX, pageY, btnW, btnH, 8);
+    ctx.fillStyle = curPage < totalPages - 1 ? PALETTE.cinnabar : 'rgba(221, 209, 188, 0.55)';
+    ctx.fill();
+    ctx.strokeStyle = curPage < totalPages - 1 ? PALETTE.goldBright : PALETTE.boardLine;
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+    ctx.font = `bold 12.5px ${SERIF_FONT}`;
+    ctx.fillStyle = curPage < totalPages - 1 ? '#FAF6EE' : PALETTE.inkSubtle;
+    ctx.fillText('下一页 ▶', nextX + btnW / 2, pageY + btnH / 2);
+    regBtn('shop_next_page', nextX, pageY, btnW, btnH, () => {
+      if (curPage < totalPages - 1) {
+        this.sound.playClick();
+        this.shopPage = curPage + 1;
+      }
     });
   }
 
@@ -682,7 +786,7 @@ export class ExtraModesRenderer {
         ctx.fillText(useAd ? '🎬 双倍领赏' : '🎁 赐福1.5倍', bx + 46, cy + 77);
         ctx.font = `9.5px ${SERIF_FONT}`;
         ctx.fillStyle = '#FDE68A';
-        ctx.fillText(useAd ? '看视频×2' : '道友共庆加赏', bx + 46, cy + 93);
+        ctx.fillText(useAd ? '看视频×2' : '宗门赐福加赏', bx + 46, cy + 93);
         regBtn(`bounty_double_${q.id}`, bx, cy + 62, 92, 42, async () => {
           if (useAd) {
             await this.adManager.reward('BOUNTY_BONUS', () => {
@@ -729,52 +833,55 @@ export class ExtraModesRenderer {
     );
     const barContentH = 44;
     const topH = topSafeOffset + barContentH;
-    const arenaPickerH = 26;
-    const skillStripH = 34;
-    const bottomH = 88 + this.safeArea.bottom;
+    const spellStripH = 26;
+    const skillStripH = 30;
+    const bottomH = 86 + this.safeArea.bottom;
 
-    // 我方下方 5×5 棋盘（精准分配比例，让上方古战场纵深充足、慢推兵线舒展不拥挤！）
-    const boardSz = Math.min(w - 36, Math.round(h * 0.31));
+    // v4.2 蓝队地图瘦身：移除顶栏6古战场蚂蚁条 + 棋盘微缩至 h * 0.282，释放 +50px 兵线视野！
+    const boardSz = Math.min(w - 42, Math.round(h * 0.282));
     const boardX = Math.round((w - boardSz) / 2);
     const boardY = h - bottomH - boardSz - 4;
     this.pvpBoardRect = { x: boardX, y: boardY, w: boardSz, h: boardSz };
 
-    const pickerY = topH + 2;
-    const enemyStripY = pickerY + arenaPickerH + 3;
-    const enemyStripH = 34;
+    const enemyStripY = topH + 3;
+    const enemyStripH = 32;
     const arenaY = enemyStripY + enemyStripH + 2;
     const skillStripY = boardY - skillStripH - 3;
-    const arenaH = Math.max(115, skillStripY - arenaY - 3);
+    const spellStripY = skillStripY - spellStripH - 3;
+    const arenaH = Math.max(132, spellStripY - arenaY - 3);
     const arenaRect = { x: 12, y: arenaY, w: w - 24, h: arenaH };
     this.pvpArenaRect = arenaRect;
 
     ctx.save();
 
-    // 1. 顶部栏（返回 + 对手门派流派与克制提示 + 图鉴 + 倍速，完整避开胶囊与刘海）
+    // 1. 顶部栏（暂歇弹窗 + 对手门派/当前难度 + 图鉴 + 倍速，完整避开胶囊与刘海）
     ctx.fillStyle = 'rgba(243, 237, 226, 0.94)';
     ctx.fillRect(0, 0, w, topH);
-    this.drawMiniTopBtn(ctx, 8, topSafeOffset + 6, 48, barContentH - 12, '归宗', () => {
+    this.drawMiniTopBtn(ctx, 8, topSafeOffset + 6, 48, barContentH - 12, '暂歇', () => {
       this.sound.playClick();
-      this.onNavigateHome();
-    }, 'pvp_back', regBtn);
+      this.pvp.paused = !this.pvp.paused;
+    }, 'pvp_pause', regBtn);
 
+    const headerCenterX = (58 + (w - 96)) / 2;
+    const headerMaxW = Math.max(120, w - 168);
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.font = `bold 13px ${SERIF_FONT}`;
     ctx.fillStyle = this.pvp.isBossStage ? PALETTE.cinnabar : PALETTE.inkChar;
+    const diffTag = this.pvp.difficultyConfig?.name ?? '普通';
     ctx.fillText(
-      `万仙论道 · 第 ${this.pvp.stage}/1500 阶 ${this.pvp.bossRankTag ? `【${this.pvp.bossRankTag}】` : ''}`,
-      w * 0.46,
+      `万仙论道·${diffTag} 第${this.pvp.stage}阶 ${this.pvp.bossRankTag ? `【${this.pvp.bossRankTag}】` : ''}`,
+      headerCenterX,
       topSafeOffset + barContentH * 0.34,
-      w - 154
+      headerMaxW
     );
-    ctx.font = `10.5px ${SERIF_FONT}`;
-    ctx.fillStyle = PALETTE.cinnabarDark;
+    ctx.font = `bold 10.5px ${SERIF_FONT}`;
+    ctx.fillStyle = '#5C2D16';
     ctx.fillText(
-      `对手【${this.pvp.rivalProfile.realmBadge}】${this.pvp.rivalProfile.masterName} · ${this.pvp.rivalProfile.counterTip}`,
-      w * 0.46,
+      `【${this.pvp.arenaConfig.name.slice(0, 4)}】${this.pvp.rivalProfile.masterName} · ${this.pvp.rivalProfile.counterTip}`,
+      headerCenterX,
       topSafeOffset + barContentH * 0.74,
-      w - 154
+      headerMaxW
     );
 
     this.drawMiniTopBtn(ctx, w - 96, topSafeOffset + 6, 42, barContentH - 12, '图鉴', () => {
@@ -798,53 +905,18 @@ export class ExtraModesRenderer {
       this.pvp.speedScale === 2
     );
 
-    // 2. 六大修仙古战场自选切换条（随修为境界解锁，不同场景不同天地法则！）
-    const pillGap = 3;
-    const pillW = (w - 20 - pillGap * 5) / 6;
-    PVP_ARENAS.forEach((ar, idx) => {
-      const px = 10 + idx * (pillW + pillGap);
-      const unlocked = this.save.data.realmIndex >= ar.unlockRealmIndex;
-      const active = this.pvp.arenaConfig.id === ar.id;
-      drawRoundedRect(ctx, px, pickerY, pillW, arenaPickerH, 6);
-      ctx.fillStyle = active
-        ? ar.accentColor
-        : unlocked
-          ? 'rgba(243, 237, 226, 0.92)'
-          : 'rgba(215, 206, 190, 0.7)';
-      ctx.fill();
-      ctx.strokeStyle = active ? PALETTE.goldBright : PALETTE.boardLine;
-      ctx.lineWidth = 1;
-      ctx.stroke();
-
-      ctx.textAlign = 'center';
-      ctx.font = `bold 9.5px ${SERIF_FONT}`;
-      ctx.fillStyle = active ? '#FAF6EE' : unlocked ? PALETTE.inkChar : PALETTE.inkSubtle;
-      const shortTitle = ar.name.slice(0, 3);
-      ctx.fillText(unlocked ? shortTitle : `🔒${shortTitle}`, px + pillW / 2, pickerY + 9, pillW - 2);
-      ctx.font = `8.5px sans-serif`;
-      ctx.fillStyle = active ? '#FDE68A' : PALETTE.inkMuted;
-      ctx.fillText(
-        unlocked ? `×${ar.cultivationMult}修` : `${getRealmStage(ar.unlockRealmIndex).badge}`,
-        px + pillW / 2,
-        pickerY + 20,
-        pillW - 2
-      );
-
-      regBtn(`pvp_arena_${ar.id}`, px, pickerY, pillW, arenaPickerH, () => {
-        if (!unlocked) {
-          this.sound.playClick();
-          this.showToast(
-            `修为突破至【${getRealmStage(ar.unlockRealmIndex).badge}】境解锁古战场【${ar.name}】！`
-          );
-          return;
-        }
-        if (this.pvp.arenaConfig.id !== ar.id) {
-          this.pvp.switchArena(ar.id);
-          this.sound.playUltimateChord();
-          this.showToast(`已驾临【${ar.name}】· 法则：${ar.lawName}！`);
-        }
-      });
-    });
+    // 2. 四大本命仙法玉符快捷条（位于战场正下方、战术条正上方，PvP 伤害 0.55x 平衡）
+    this.renderMiniSpellBar(
+      ctx,
+      10,
+      spellStripY,
+      w - 20,
+      spellStripH,
+      (id) => this.pvp.getSpellRuntimeState(id),
+      (id) => this.pvp.castImmortalSpell(id),
+      'pvp',
+      regBtn
+    );
 
     // 3. 敌宗 10 格阵盘与主殿血条浓缩条
     drawRoundedRect(ctx, 12, enemyStripY, w - 24, enemyStripH, 8);
@@ -960,6 +1032,8 @@ export class ExtraModesRenderer {
           this.pvp.startMatch();
         }
       );
+    } else if (this.pvp.paused && !this.pvp.ended && !this.pvp.pendingRevivePrompt) {
+      this.renderSubModePauseModal(ctx, w, h, 'pvp', regBtn, drawPlaque);
     }
 
     ctx.restore();
@@ -1516,28 +1590,30 @@ export class ExtraModesRenderer {
 
     ctx.save();
 
-    // 1. 顶部栏（完整避开微信胶囊与全面屏刘海）
+    // 1. 顶部栏（完整避开微信胶囊与全面屏刘海，左上改为【暂歇】防误触退局）
     ctx.fillStyle = 'rgba(243, 237, 226, 0.94)';
     ctx.fillRect(0, 0, w, topH);
-    this.drawMiniTopBtn(ctx, 8, topSafeOffset + 7, 54, barContentH - 14, '结算归宗', () => {
+    this.drawMiniTopBtn(ctx, 8, topSafeOffset + 7, 54, barContentH - 14, '暂歇/选关', () => {
       this.sound.playClick();
-      this.taihuang.settleAndExitNow();
-    }, 'th_exit_settle', regBtn);
+      this.taihuang.paused = !this.taihuang.paused;
+    }, 'th_pause_menu', regBtn);
 
+    const thHeaderCenterX = (62 + (w - 96)) / 2;
+    const thHeaderMaxW = Math.max(120, w - 172);
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.font = `bold 13.5px ${SERIF_FONT}`;
     ctx.fillStyle = this.taihuang.isBossStage ? PALETTE.cinnabar : PALETTE.inkChar;
-    ctx.fillText(this.taihuang.waveTitle, w * 0.47, topSafeOffset + barContentH * 0.35, w - 166);
+    ctx.fillText(this.taihuang.waveTitle, thHeaderCenterX, topSafeOffset + barContentH * 0.35, thHeaderMaxW);
 
     const activeDiff = this.save.getActiveDifficultyConfig();
-    ctx.font = `10.5px ${SERIF_FONT}`;
+    ctx.font = `bold 10.5px ${SERIF_FONT}`;
     ctx.fillStyle = activeDiff.tagColor;
     ctx.fillText(
       `【${activeDiff.name} ×${activeDiff.cultivationMult}】${this.taihuang.waveElementHint}`,
-      w * 0.47,
+      thHeaderCenterX,
       topSafeOffset + barContentH * 0.74,
-      w - 166
+      thHeaderMaxW
     );
 
     this.drawMiniTopBtn(ctx, w - 96, topSafeOffset + 7, 42, barContentH - 14, '图鉴', () => {
@@ -1649,13 +1725,29 @@ export class ExtraModesRenderer {
     // 3. 九曲盘山古道核心战场（起点魔渊 -> 三折盘山古道 -> 18座3D修士阵台 -> 终点护宗山门）
     this.renderTaihuangWindingMap(ctx, animTime, regBtn);
 
-    // 4. 选中阵台属性速览条（含阻挡上限、攻击暴击、五灵克制与四字神通点亮状态）
-    this.renderTaihuangInspectorBar(ctx, 10, inspectY, w - 20, inspectH);
+    // 4. 四大本命仙法玉符条 + 选中阵台属性速览
+    const spellBarH = 26;
+    this.renderMiniSpellBar(
+      ctx,
+      10,
+      inspectY,
+      w - 20,
+      spellBarH,
+      (id) => this.taihuang.getSpellRuntimeState(id),
+      (id) => this.taihuang.castImmortalSpell(id),
+      'th',
+      regBtn
+    );
+    this.renderTaihuangInspectorBar(ctx, 10, inspectY + spellBarH + 2, w - 20, inspectH - spellBarH - 2);
 
     // 5. 底部操作栏（灵笔 + 召请修士 + 炼丹熔炉）
     this.renderTaihuangBottomBar(ctx, w, h, bottomH, regBtn, drawPlaque);
 
     this.thEffects.render(ctx, w, h);
+
+    if (this.taihuang.paused && !this.taihuang.ended && !this.taihuang.pendingRevivePrompt) {
+      this.renderSubModePauseModal(ctx, w, h, 'taihuang', regBtn, drawPlaque);
+    }
 
     // 拖拽中 3D 玉牌浮层
     if (this.thDraggingPad?.tile) {
@@ -1752,11 +1844,13 @@ export class ExtraModesRenderer {
     ctx.lineWidth = 22;
     ctx.stroke();
 
-    // 动态行军方向虚线指引
-    ctx.strokeStyle = 'rgba(200, 62, 55, 0.25)';
-    ctx.lineWidth = 3;
-    ctx.setLineDash([8, 12]);
-    ctx.lineDashOffset = -animTime * 28;
+    // 动态行军方向虚线指引（v4.2 开波 2 秒高亮对应五行颜色预警光带！）
+    const previewActive = this.taihuang.wavePreviewTimer > 0;
+    const previewColor = ELEMENT_META[this.taihuang.wavePreviewElement]?.color ?? '#C83E37';
+    ctx.strokeStyle = previewActive ? previewColor : 'rgba(200, 62, 55, 0.25)';
+    ctx.lineWidth = previewActive ? 5 : 3;
+    ctx.setLineDash(previewActive ? [12, 8] : [8, 12]);
+    ctx.lineDashOffset = -animTime * (previewActive ? 68 : 28);
     ctx.stroke();
     ctx.setLineDash([]);
 
@@ -1830,37 +1924,59 @@ export class ExtraModesRenderer {
       const py = ar.y + pad.y * ar.h;
       const selected = this.taihuang.inspectedPad === pad;
 
-      // 阵台青玉石座
+      // 阵台青玉石座（v4.2 略微收紧底座，清晰展示地脉阵眼与地形特质）
       ctx.beginPath();
-      ctx.ellipse(px, py + 8, 22, 11, 0, 0, Math.PI * 2);
+      ctx.ellipse(px, py + 7, 19, 9.5, 0, 0, Math.PI * 2);
       ctx.fillStyle = !pad.unlocked
         ? 'rgba(180, 170, 155, 0.55)'
-        : selected
-          ? 'rgba(200, 62, 55, 0.24)'
-          : pad.isChokepoint
-            ? 'rgba(201, 138, 43, 0.22)'
-            : 'rgba(235, 226, 211, 0.85)';
+        : pad.veinBuff
+          ? 'rgba(254, 243, 199, 0.92)'
+          : selected
+            ? 'rgba(200, 62, 55, 0.24)'
+            : pad.isChokepoint
+              ? 'rgba(201, 138, 43, 0.22)'
+              : 'rgba(235, 226, 211, 0.85)';
       ctx.fill();
-      ctx.strokeStyle = selected ? PALETTE.cinnabar : PALETTE.boardLine;
-      ctx.lineWidth = selected ? 1.8 : 1.1;
+      ctx.strokeStyle = pad.veinBuff ? '#D97706' : selected ? PALETTE.cinnabar : PALETTE.boardLine;
+      ctx.lineWidth = pad.veinBuff || selected ? 1.9 : 1.1;
       ctx.stroke();
 
+      // 拖拽时可合成目标阵台绿/金高亮环！
+      if (this.thDraggingPad?.tile && pad.tile && pad !== this.thDraggingPad) {
+        const prev = this.taihuang.mergeRule.previewMerge(this.thDraggingPad.tile, pad.tile);
+        if (prev.canMerge) {
+          ctx.beginPath();
+          ctx.arc(px, py, 20, 0, Math.PI * 2);
+          ctx.strokeStyle = prev.isFusion ? PALETTE.cinnabar : '#16A34A';
+          ctx.lineWidth = 2.6;
+          ctx.stroke();
+        }
+      }
+
       if (!pad.unlocked) {
-        ctx.font = `bold 9px ${SERIF_FONT}`;
-        ctx.fillStyle = PALETTE.inkMuted;
-        ctx.fillText('40灵开', px, py + 7);
+        ctx.font = `bold 8.5px ${SERIF_FONT}`;
+        ctx.fillStyle = this.taihuang.shovelCount > 0 ? '#B45309' : PALETTE.inkMuted;
+        ctx.fillText(this.taihuang.shovelCount > 0 ? `⛏铲开` : '40灵开', px, py + 6);
         regBtn(`th_unlock_${pad.index}`, px - 22, py - 16, 44, 34, () => {
           if (!this.taihuang.unlockPadWithSpirit(pad)) {
-            this.showToast('灵石不足 40');
+            this.showToast('暂无乾坤灵铲且灵石不足 40');
           }
         });
         continue;
       }
 
       if (!pad.tile) {
-        ctx.font = `8.5px ${SERIF_FONT}`;
-        ctx.fillStyle = 'rgba(107, 91, 69, 0.55)';
-        ctx.fillText(pad.isChokepoint ? '隘口位' : '高台位', px, py + 8);
+        ctx.font = `8px ${SERIF_FONT}`;
+        ctx.fillStyle = pad.veinBuff ? '#B45309' : 'rgba(107, 91, 69, 0.6)';
+        ctx.fillText(
+          pad.veinBuff
+            ? '✦阵眼'
+            : pad.isChokepoint
+              ? '🛡隘口'
+              : '⛰高台',
+          px,
+          py + 7
+        );
         continue;
       }
 
@@ -1872,15 +1988,15 @@ export class ExtraModesRenderer {
       const figKey = getCharFigurineKey(t.charKey);
       const figImg = this.assets.get(figKey);
 
-      // 品阶灵环
+      // 品阶灵环（v4.2 缩小 12% 防止遮挡弯道妖兽与血条）
       ctx.strokeStyle = tierStyle.border;
-      ctx.lineWidth = 2;
+      ctx.lineWidth = 1.8;
       ctx.beginPath();
-      ctx.ellipse(px, py + 8, 19, 9, 0, 0, Math.PI * 2);
+      ctx.ellipse(px, py + 7, 16, 8, 0, 0, Math.PI * 2);
       ctx.stroke();
 
-      const scale = pad.castAnimTimer > 0 ? 1.18 : 1 + t.mergeAnimTimer * 0.4;
-      const sz = 36 * scale;
+      const scale = pad.castAnimTimer > 0 ? 1.16 : 1 + t.mergeAnimTimer * 0.36;
+      const sz = 31 * scale;
       if (figImg) {
         ctx.drawImage(figImg, px - sz / 2, py - sz * 0.68, sz, sz);
       }
@@ -2415,25 +2531,167 @@ export class ExtraModesRenderer {
     regBtn(id, x, y, w, h, onClick);
   }
 
-  private drawClampedTwoLines(
+  /** v4.2 副模式通用四大本命仙法玉符快捷条 */
+  private renderMiniSpellBar(
     ctx: CanvasRenderingContext2D,
-    text: string,
     x: number,
     y: number,
-    maxW: number,
-    lineH: number
+    w: number,
+    h: number,
+    getState: (id: any) => { unlocked: boolean; evo: any; cdLeft: number; maxCd: number; ready: boolean },
+    onCast: (id: any) => boolean,
+    prefix: string,
+    regBtn: RegisterBtnFn
   ): void {
-    let l1 = '';
-    let idx = 0;
-    for (; idx < text.length; idx++) {
-      const test = l1 + text[idx];
-      if (ctx.measureText(test).width > maxW && l1.length > 0) break;
-      l1 = test;
+    const gap = 5;
+    const btnW = (w - gap * 3) / 4;
+    IMMORTAL_SPELLS.forEach((sp, idx) => {
+      const st = getState(sp.id);
+      const bx = x + idx * (btnW + gap);
+      drawRoundedRect(ctx, bx, y, btnW, h, 7);
+      if (!st.unlocked) {
+        ctx.fillStyle = 'rgba(207, 193, 168, 0.72)';
+        ctx.fill();
+        ctx.strokeStyle = PALETTE.boardLine;
+        ctx.stroke();
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.font = `bold 9px ${SERIF_FONT}`;
+        ctx.fillStyle = PALETTE.inkSubtle;
+        ctx.fillText(`🔒${getRealmStage(sp.unlockRealmIndex).badge}`, bx + btnW / 2, y + h / 2);
+        return;
+      }
+      ctx.fillStyle = st.ready ? st.evo.color : 'rgba(65, 58, 52, 0.8)';
+      ctx.fill();
+      ctx.strokeStyle = st.ready ? st.evo.accentColor : PALETTE.boardLine;
+      ctx.lineWidth = st.ready ? 1.5 : 1;
+      ctx.stroke();
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.font = `bold 10px ${SERIF_FONT}`;
+      ctx.fillStyle = '#FAF6EE';
+      ctx.fillText(
+        st.cdLeft > 0 ? `${st.evo.shortBadge} ${Math.ceil(st.cdLeft)}s` : `✦${st.evo.shortBadge}`,
+        bx + btnW / 2,
+        y + h / 2,
+        btnW - 4
+      );
+      regBtn(`${prefix}_spell_${sp.id}`, bx, y, btnW, h, () => {
+        if (!onCast(sp.id) && st.cdLeft > 0) {
+          this.showToast(`【${st.evo.name}】调息中，余 ${Math.ceil(st.cdLeft)} 秒`);
+        }
+      });
+    });
+  }
+
+  /** v4.2 副模式（PvP / 太荒）统一暂停弹窗（含静音切换、太荒手动降关刷修为、确认归宗防误触） */
+  private renderSubModePauseModal(
+    ctx: CanvasRenderingContext2D,
+    w: number,
+    h: number,
+    mode: 'pvp' | 'taihuang',
+    regBtn: RegisterBtnFn,
+    drawPlaque: DrawPlaqueFn
+  ): void {
+    ctx.fillStyle = 'rgba(24,20,17,0.62)';
+    ctx.fillRect(0, 0, w, h);
+    const mw = w - 54;
+    const mh = mode === 'taihuang' ? 360 : 300;
+    const mx = 27;
+    const my = (h - mh) / 2;
+    drawRoundedRect(ctx, mx, my, mw, mh, 14);
+    ctx.fillStyle = PALETTE.paperLight;
+    ctx.fill();
+    ctx.strokeStyle = PALETTE.gold;
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = `24px ${BRUSH_FONT}`;
+    ctx.fillStyle = PALETTE.inkChar;
+    ctx.fillText(mode === 'pvp' ? '论道暂歇' : '太荒暂歇 · 选关', w / 2, my + 34);
+
+    let curY = my + 66;
+    drawPlaque(ctx, 'primary', mx + 20, curY, mw - 40, 46, '继续征战', '返回当前战局');
+    regBtn(`sub_pause_resume_${mode}`, mx + 20, curY, mw - 40, 46, () => {
+      this.sound.playClick();
+      if (mode === 'pvp') this.pvp.paused = false;
+      else this.taihuang.paused = false;
+    });
+    curY += 56;
+
+    drawPlaque(
+      ctx,
+      'secondary',
+      mx + 20,
+      curY,
+      mw - 40,
+      44,
+      this.save.data.muted ? '仙乐音效：已静音' : '仙乐音效：已开启',
+      '随时切换古筝国风音效'
+    );
+    regBtn(`sub_pause_mute_${mode}`, mx + 20, curY, mw - 40, 44, () => {
+      this.save.data.muted = !this.save.data.muted;
+      this.sound.setMuted(this.save.data.muted);
+      this.save.persist();
+      if (!this.save.data.muted) this.sound.playClick();
+    });
+    curY += 54;
+
+    if (mode === 'taihuang') {
+      const maxSt = this.save.data.taihuangStage;
+      const selSt = this.save.getTaihuangStartStage();
+      ctx.font = `bold 11.5px ${SERIF_FONT}`;
+      ctx.fillStyle = PALETTE.inkMuted;
+      ctx.fillText(`手动选关刷修为（当前选中第 ${selSt} / 最高 ${maxSt} 关）`, w / 2, curY + 8);
+      curY += 22;
+      const bw = (mw - 52) / 3;
+      this.drawMiniTopBtn(ctx, mx + 20, curY, bw, 32, '-10关', () => {
+        this.sound.playClick();
+        const next = Math.max(1, selSt - 10);
+        this.save.setTaihuangSelectedStage(next);
+        this.taihuang.paused = false;
+        this.taihuang.startRun(next);
+        this.showToast(`已切换至太荒第 ${next} 关出战！`);
+      }, 'th_stage_minus', regBtn);
+      this.drawMiniTopBtn(ctx, mx + 26 + bw, curY, bw, 32, '+10关', () => {
+        this.sound.playClick();
+        const next = Math.min(maxSt, selSt + 10);
+        this.save.setTaihuangSelectedStage(next);
+        this.taihuang.paused = false;
+        this.taihuang.startRun(next);
+        this.showToast(`已切换至太荒第 ${next} 关出战！`);
+      }, 'th_stage_plus', regBtn);
+      this.drawMiniTopBtn(ctx, mx + 32 + bw * 2, curY, bw, 32, '冲最高关', () => {
+        this.sound.playClick();
+        this.save.setTaihuangSelectedStage(0);
+        this.taihuang.paused = false;
+        this.taihuang.startRun(maxSt);
+        this.showToast(`已切回最高第 ${maxSt} 关冲刺！`);
+      }, 'th_stage_max', regBtn, true);
+      curY += 44;
     }
-    ctx.fillText(l1, x, y, maxW);
-    const rem = text.slice(idx);
-    if (rem) {
-      ctx.fillText(rem, x, y + lineH, maxW);
-    }
+
+    drawPlaque(
+      ctx,
+      'secondary',
+      mx + 20,
+      curY,
+      mw - 40,
+      46,
+      mode === 'pvp' ? '确认退出归宗' : '确认结算并归宗',
+      mode === 'pvp' ? '放弃本场论道返回山门' : '结算已通关修为并返回山门'
+    );
+    regBtn(`sub_pause_exit_${mode}`, mx + 20, curY, mw - 40, 46, () => {
+      this.sound.playClick();
+      if (mode === 'pvp') {
+        this.pvp.paused = false;
+        this.onNavigateHome();
+      } else {
+        this.taihuang.paused = false;
+        this.taihuang.settleAndExitNow();
+      }
+    });
   }
 }

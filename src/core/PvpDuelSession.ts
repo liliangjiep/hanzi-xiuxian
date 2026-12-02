@@ -1,5 +1,6 @@
 import { SoundEngine } from '../audio/SoundEngine';
 import { BALANCE_CONSTANTS } from '../config/featureFlags';
+import { PROGRESSION_CONFIG, PvpDifficultyConfig } from '../config/progressionLimits';
 import { ALL_CHARS_MAP, BASIC_CHARS, FUSION_RECIPES, getActiveDrawPool, getCharPanelAtk } from '../data/chars';
 import { ELEMENT_META, getElementCounterResult } from '../data/elements';
 import { getLitIdioms } from '../data/idioms';
@@ -11,6 +12,15 @@ import {
   PvpArenaId,
   RivalSectProfile
 } from '../data/pvpArenas';
+import {
+  getSpellCooldownSec,
+  getSpellLevelMult,
+  IMMORTAL_SPELLS,
+  IMMORTAL_SPELLS_MAP,
+  resolveSpellEvolution,
+  SpellEvolutionStage,
+  SpellId
+} from '../data/spells';
 import { AvatarPowerConfig, getRealmAvatarPower, getRealmStage } from '../data/talents';
 import { applyArmorDamage } from '../data/waves';
 import { AssetKey, getCharFigurineKey } from '../render/AssetLoader';
@@ -102,9 +112,19 @@ export class PvpDuelSession {
   public stage = 1;
   public rivalProfile!: RivalSectProfile;
   public arenaConfig!: PvpArenaConfig;
+  public difficultyConfig!: PvpDifficultyConfig;
   public avatarPower!: AvatarPowerConfig;
   public isBossStage = false;
   public bossRankTag = '';
+  public spellCooldowns: Record<SpellId, number> = {
+    spell_thunder: 0,
+    spell_frost: 0,
+    spell_aegis: 0,
+    spell_domain: 0
+  };
+  public spellGcdTimer = 0;
+  public thunderUsedInRun = 0;
+  private aiSpellTimer = 24;
 
   public rng = new SeededRng(Date.now());
   public playerBoard = new GridBoard();
@@ -223,11 +243,23 @@ export class PvpDuelSession {
       this.playerFurnace.addShield(Math.round(myMainHp * 0.55));
     }
 
-    // 敌方主殿血量随 1~1500 阶由简入难平滑抬升（与我方 18 重境界 + 道基同频）
+    // 敌方主殿血量随 1~1500 阶由简入难平滑抬升（乘以 v4.2 匹配难度系数）
+    this.difficultyConfig = this.save.getPvpDifficultyConfig();
+    this.spellCooldowns = {
+      spell_thunder: 0,
+      spell_frost: 0,
+      spell_aegis: 0,
+      spell_domain: 0
+    };
+    this.spellGcdTimer = 0;
+    this.thunderUsedInRun = 0;
+    this.aiSpellTimer = 24;
+
+    const diffStat = this.difficultyConfig.enemyStatMult;
     const stageCurve =
-      this.stage <= 25
+      (this.stage <= 25
         ? 180 + this.stage * 22
-        : 730 + (this.stage - 25) * 55 + Math.pow(this.stage - 25, 1.52) * 8;
+        : 730 + (this.stage - 25) * 55 + Math.pow(this.stage - 25, 1.52) * 8) * diffStat;
     const bossHpMult =
       this.stage % 100 === 0 ? 2.1 : this.stage % 50 === 0 ? 1.7 : this.isBossStage ? 1.35 : 1.0;
     this.enemyFurnace.reset(Math.round(stageCurve * bossHpMult));
@@ -241,7 +273,7 @@ export class PvpDuelSession {
       (18 + myRealmIdx * 10) * (1 + myRealm.atkBonusRatio * 0.45) * (1 + tal.jianta * 0.08)
     );
     const enemyTowerHp = Math.round(stageCurve * 0.42);
-    const enemyTowerAtk = Math.round(14 + this.stage * 1.45);
+    const enemyTowerAtk = Math.round((14 + this.stage * 1.45) * diffStat);
 
     this.outerTowers = [
       {
@@ -769,7 +801,14 @@ export class PvpDuelSession {
   }
 
   castThunderTalisman(): boolean {
-    if (this.ended || !this.save.consumeThunderTalisman()) return false;
+    if (
+      this.ended ||
+      this.thunderUsedInRun >= PROGRESSION_CONFIG.maxThunderTalismanPerRun ||
+      !this.save.consumeThunderTalisman()
+    ) {
+      return false;
+    }
+    this.thunderUsedInRun += 1;
     this.sound.playUltimateChord();
     let boardAtk = 50;
     for (const c of this.playerBoard.cells) {
@@ -795,6 +834,91 @@ export class PvpDuelSession {
       y: 0.38,
       idiomName: '紫霄神雷轰顶',
       color: '#7C3AED'
+    });
+    return true;
+  }
+
+  /** v4.2 获取 PvP 模式本命仙法实时状态 */
+  getSpellRuntimeState(id: SpellId): {
+    unlocked: boolean;
+    level: number;
+    evo: SpellEvolutionStage;
+    cdLeft: number;
+    maxCd: number;
+    ready: boolean;
+  } {
+    const level = this.save.getSpellLevel(id);
+    const evo = resolveSpellEvolution(id, this.save.data.realmIndex);
+    const maxCd = getSpellCooldownSec(id, Math.max(1, level));
+    const cdLeft = Math.max(0, this.spellCooldowns[id] ?? 0);
+    return {
+      unlocked: level > 0,
+      level,
+      evo,
+      cdLeft,
+      maxCd,
+      ready: level > 0 && cdLeft <= 0 && this.spellGcdTimer <= 0
+    };
+  }
+
+  /** v4.2 PvP 施放四大本命仙法（统一乘 0.55 PvP 平衡系数，杜绝一发秒主殿） */
+  castImmortalSpell(id: SpellId): boolean {
+    if (this.ended || this.paused || this.pendingRevivePrompt) return false;
+    const st = this.getSpellRuntimeState(id);
+    if (!st.ready) return false;
+    this.spellCooldowns[id] = st.maxCd;
+    this.spellGcdTimer = PROGRESSION_CONFIG.spellGlobalCooldownSec;
+
+    const lvMult = getSpellLevelMult(st.level);
+    const evo = st.evo;
+    const realm = getRealmStage(this.save.data.realmIndex);
+    let boardAtk = 50;
+    for (const c of this.playerBoard.cells) {
+      if (c.tile && ALL_CHARS_MAP[c.tile.charKey]) {
+        boardAtk += getCharPanelAtk(c.tile.charKey, c.tile.tier);
+      }
+    }
+    const power = boardAtk * (1 + realm.atkBonusRatio) * (1 + this.temperLevel * 0.18) * lvMult * 0.55;
+    this.sound.playUltimateChord();
+
+    if (id === 'spell_thunder') {
+      const dmg = Math.round(power * evo.powerScale);
+      for (const f of this.fighters) {
+        if (f.faction === 'enemy') {
+          f.hp -= dmg;
+          f.hitFlash = 0.14;
+          if (evo.stage >= 4) f.stunTimer = Math.max(f.stunTimer, 1.1);
+        }
+      }
+      this.enemyFurnace.takeDamage(Math.round(dmg * 0.25));
+    } else if (id === 'spell_frost') {
+      const dmg = Math.round(power * evo.powerScale);
+      for (const f of this.fighters) {
+        if (f.faction === 'enemy') {
+          f.hp -= dmg;
+          f.freezeTimer = Math.max(f.freezeTimer, Math.min(2.0, evo.secondaryValue));
+          f.slowTimer = Math.max(f.slowTimer, evo.extraValue);
+        }
+      }
+    } else if (id === 'spell_aegis') {
+      this.playerFurnace.healByMaxRatio(Math.min(0.45, evo.powerScale));
+      this.playerFurnace.addShield(Math.round(this.playerFurnace.maxHp * Math.min(0.55, evo.secondaryValue)));
+      for (const f of this.fighters) {
+        if (f.faction === 'player') {
+          f.shield += Math.round(f.maxHp * 0.25);
+        }
+      }
+    } else if (id === 'spell_domain') {
+      this.hasteBuffTimer = Math.max(this.hasteBuffTimer, evo.extraValue);
+      this.spiritStones += 45 + evo.stage * 10;
+    }
+
+    this.visualEvents.push({
+      kind: 'idiom_cast',
+      x: 0.5,
+      y: 0.42,
+      idiomName: `仙法·${evo.name}`,
+      color: evo.color
     });
     return true;
   }
@@ -856,6 +980,33 @@ export class PvpDuelSession {
 
     if (this.avatarSkillCd > 0) this.avatarSkillCd = Math.max(0, this.avatarSkillCd - dt);
     if (this.terrainSkillCd > 0) this.terrainSkillCd = Math.max(0, this.terrainSkillCd - dt);
+    if (this.spellGcdTimer > 0) this.spellGcdTimer = Math.max(0, this.spellGcdTimer - dt);
+    for (const sp of IMMORTAL_SPELLS) {
+      if (this.spellCooldowns[sp.id] > 0) {
+        this.spellCooldowns[sp.id] = Math.max(0, this.spellCooldowns[sp.id] - dt);
+      }
+    }
+    // 困难/宗师敌宗 AI 定时施放敌方仙法反制（保证攻防有来有回）
+    if (this.difficultyConfig?.aiSpellEnabled && this.enemyBoardFreezeTimer <= 0) {
+      this.aiSpellTimer -= dt;
+      if (this.aiSpellTimer <= 0) {
+        this.aiSpellTimer = this.difficultyConfig.id === 'master' ? 22 : 28;
+        const aiDmg = Math.round((30 + this.stage * 2.2) * this.difficultyConfig.enemyStatMult);
+        for (const f of this.fighters) {
+          if (f.faction === 'player') {
+            f.hp -= aiDmg;
+            f.hitFlash = 0.12;
+          }
+        }
+        this.visualEvents.push({
+          kind: 'float_text',
+          x: 0.5,
+          y: 0.3,
+          text: `${this.rivalProfile.masterName}·敌宗仙法！`,
+          color: '#7C3AED'
+        });
+      }
+    }
     if (this.hasteBuffTimer > 0) this.hasteBuffTimer = Math.max(0, this.hasteBuffTimer - dt);
     if (this.enemyBoardFreezeTimer > 0) {
       this.enemyBoardFreezeTimer = Math.max(0, this.enemyBoardFreezeTimer - dt);
@@ -1349,11 +1500,12 @@ export class PvpDuelSession {
 
     if (this.enemyBoardFreezeTimer > 0) return;
 
-    // 敌宗按 1~1500 阶平滑难度曲线派兵（与玩家境界+道基+Lv.9字块同频，杜绝高阶小兵血攻反超主殿 1 刀秒杀）
+    // 敌宗按 1~1500 阶平滑难度曲线派兵（乘以四档匹配难度系数）
     const enemyMult =
-      this.stage <= 15
+      (this.stage <= 15
         ? 0.68 + this.stage * 0.05
-        : 1.45 + (this.stage - 15) * 0.025 + Math.pow(this.stage - 15, 1.08) * 0.008;
+        : 1.45 + (this.stage - 15) * 0.025 + Math.pow(this.stage - 15, 1.08) * 0.008) *
+      (this.difficultyConfig?.enemyStatMult ?? 1.0);
 
     this.enemyTiles.forEach((t, idx) => {
       if (!t) return;
@@ -1818,6 +1970,17 @@ export class PvpDuelSession {
         this.playerFurnace.healByMaxRatio(0.2);
         this.playerFurnace.addShield(Math.round(this.playerFurnace.maxHp * 0.25));
       } else {
+        // v4.2 补齐【点石成金】在 PvP 的随机升阶 2 枚低阶字 + 灵石奖励
+        if (idm.id === 'dian_shi_cheng_jin') {
+          this.spiritStones += 140 + this.stage * 8;
+          const lows = this.playerBoard.cells
+            .filter((c) => c.tile && c.tile.tier < MAX_TILE_TIER)
+            .sort((a, b) => a.tile!.tier - b.tile!.tier);
+          for (let k = 0; k < Math.min(2, lows.length); k++) {
+            lows[k].tile!.tier += 1;
+            lows[k].tile!.mergeAnimTimer = 0.35;
+          }
+        }
         const dmg = Math.round((idm.flatBaseDmg + boardAtk * (idm.atkScalePercent / 100)) * yanchuMult * 0.65);
         for (const e of this.fighters) {
           if (e.faction === 'enemy') {
@@ -1849,14 +2012,20 @@ export class PvpDuelSession {
   private finishMatch(won: boolean): void {
     this.ended = true;
     this.victory = won;
+    const diffCfg = this.difficultyConfig ?? this.save.getPvpDifficultyConfig();
+    const totalMult = this.arenaConfig.cultivationMult * diffCfg.cultivationMult;
+    const prevStage = this.save.data.pvpStage;
     this.earnedCultivation = this.save.recordRunEnd(
       this.stage,
       'pvp_duel',
       won,
-      this.arenaConfig.cultivationMult
+      totalMult
     );
+    const advanced = won && this.save.data.pvpStage > prevStage;
     this.summaryText = won
-      ? `于【${this.arenaConfig.name}】击破${this.rivalProfile.masterName}山门，晋升第 ${Math.min(1500, this.stage + 1)} 阶！`
+      ? advanced
+        ? `于【${this.arenaConfig.name}·${diffCfg.name}】击破山门，晋升第 ${this.save.data.pvpStage} 阶！`
+        : `【${diffCfg.name}】胜场修为已全额入账！（冲破 ${diffCfg.maxRankAdvanceStage} 阶需切换更高难度）`
       : `惜败于【${this.rivalProfile.masterName}】，带回论道修为精进道基再战！`;
     this.sound.playUltimateChord();
   }

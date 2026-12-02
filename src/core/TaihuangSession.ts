@@ -1,9 +1,28 @@
 import { SoundEngine } from '../audio/SoundEngine';
 import { BALANCE_CONSTANTS } from '../config/featureFlags';
+import {
+  getRecommendedRealmIndexForWave,
+  PROGRESSION_CONFIG
+} from '../config/progressionLimits';
 import { ALL_CHARS_MAP, getActiveDrawPool, getCharPanelAtk } from '../data/chars';
-import { ELEMENT_META, getElementCounterResult, getWeaknessHint } from '../data/elements';
+import {
+  computeElementResonances,
+  ELEMENT_META,
+  ElementResonanceBonus,
+  getElementCounterResult,
+  getWeaknessHint
+} from '../data/elements';
 import { getLitIdioms, isProtectedFromAutoMerge } from '../data/idioms';
 import { TIER_STYLES, MAX_TILE_TIER } from '../data/palette';
+import {
+  getSpellCooldownSec,
+  getSpellLevelMult,
+  IMMORTAL_SPELLS,
+  IMMORTAL_SPELLS_MAP,
+  resolveSpellEvolution,
+  SpellEvolutionStage,
+  SpellId
+} from '../data/spells';
 import { getRealmStage } from '../data/talents';
 import { applyArmorDamage, getWaveDefinition, WaveEnemyEntry } from '../data/waves';
 import { VisualEvent } from './BattleSession';
@@ -63,7 +82,9 @@ export interface TaihuangPad {
   x: number;
   y: number;
   unlocked: boolean;
-  isChokepoint: boolean; // 靠近左右弯道咽喉的近战黄金拦截位
+  isChokepoint: boolean; // 靠近左右弯道咽喉的近战黄金拦截位（拦截+1 & 顺劈+20%）
+  isHighland: boolean; // 中路高台灵峰（远程射程+25% & 攻速+15%）
+  veinBuff?: 'speed' | 'power'; // 乾坤灵铲挖出的聚灵阵眼
   tile: TileInstance | null;
   castAnimTimer: number;
   slowDebuffTimer: number; // 受玄冰冥龟寒雾影响时攻速降低
@@ -205,9 +226,38 @@ export class TaihuangSession {
     private readonly sound: SoundEngine
   ) {}
 
+  public spellCooldowns: Record<SpellId, number> = {
+    spell_thunder: 0,
+    spell_frost: 0,
+    spell_aegis: 0,
+    spell_domain: 0
+  };
+  public spellGcdTimer = 0;
+  public domainBuffTimer = 0;
+  public domainSpeedBonus = 0;
+  public domainDmgBonus = 0;
+  public shovelCount = 1;
+  public wavePreviewTimer = 0;
+  public wavePreviewElement: ElementType = 'metal';
+  public elementResonance: ElementResonanceBonus = computeElementResonances([]);
+
   startRun(startStageOverride?: number): void {
-    const startStage = Math.max(1, Math.min(1500, startStageOverride ?? this.save.data.taihuangStage));
+    const startStage = Math.max(
+      1,
+      Math.min(PROGRESSION_CONFIG.maxStage, startStageOverride ?? this.save.getTaihuangStartStage())
+    );
     this.rng = new SeededRng((Date.now() ^ (startStage * 0x9e3779b9)) >>> 0);
+    this.spellCooldowns = {
+      spell_thunder: 0,
+      spell_frost: 0,
+      spell_aegis: 0,
+      spell_domain: 0
+    };
+    this.spellGcdTimer = 0;
+    this.domainBuffTimer = 0;
+    this.domainSpeedBonus = 0;
+    this.domainDmgBonus = 0;
+    this.shovelCount = 1;
 
     const tal = this.save.data.talents;
     const realm = getRealmStage(this.save.data.realmIndex);
@@ -230,6 +280,7 @@ export class TaihuangSession {
           y: rowYs[r],
           unlocked: !lockedInit,
           isChokepoint: c === 0 || c === 1 || c === 4 || c === 5,
+          isHighland: c === 2 || c === 3,
           tile: null,
           castAnimTimer: 0,
           slowDebuffTimer: 0,
@@ -335,6 +386,110 @@ export class TaihuangSession {
         this.save.addBountyProgress('idiom_trigger', 1);
       }
     }
+    const elems: ElementType[] = [];
+    for (const p of this.pads) {
+      if (p.tile && ALL_CHARS_MAP[p.tile.charKey]) {
+        elems.push(ALL_CHARS_MAP[p.tile.charKey].element);
+      }
+    }
+    this.elementResonance = computeElementResonances(elems);
+  }
+
+  /** v4.2 太荒境界威压（高境压低境 +12%/境，上限 +100%） */
+  getRealmSuppressionRatio(): number {
+    const rec = getRecommendedRealmIndexForWave(this.stage);
+    const diff = this.save.data.realmIndex - rec;
+    return diff > 0 ? Math.min(1.0, diff * 0.12) : 0;
+  }
+
+  /** v4.2 太荒四大本命仙法实时状态 */
+  getSpellRuntimeState(id: SpellId): {
+    unlocked: boolean;
+    level: number;
+    evo: SpellEvolutionStage;
+    cdLeft: number;
+    maxCd: number;
+    ready: boolean;
+  } {
+    const level = this.save.getSpellLevel(id);
+    const evo = resolveSpellEvolution(id, this.save.data.realmIndex);
+    const maxCd = getSpellCooldownSec(id, Math.max(1, level));
+    const cdLeft = Math.max(0, this.spellCooldowns[id] ?? 0);
+    return {
+      unlocked: level > 0,
+      level,
+      evo,
+      cdLeft,
+      maxCd,
+      ready: level > 0 && cdLeft <= 0 && this.spellGcdTimer <= 0
+    };
+  }
+
+  /** v4.2 太荒施放四大本命仙法 */
+  castImmortalSpell(id: SpellId): boolean {
+    if (this.ended || this.paused || this.pendingRevivePrompt) return false;
+    const st = this.getSpellRuntimeState(id);
+    if (!st.ready) return false;
+    this.spellCooldowns[id] = st.maxCd;
+    this.spellGcdTimer = PROGRESSION_CONFIG.spellGlobalCooldownSec;
+
+    const evo = st.evo;
+    const lvMult = getSpellLevelMult(st.level);
+    const realm = getRealmStage(this.save.data.realmIndex);
+    const tal = this.save.data.talents;
+    const globalAtk = (1 + realm.atkBonusRatio) * (1 + tal.jianxin * 0.04) * (1 + this.temperLevel * 0.18);
+    let boardAtk = 45;
+    for (const p of this.pads) {
+      if (p.tile && ALL_CHARS_MAP[p.tile.charKey]) {
+        boardAtk += getCharPanelAtk(p.tile.charKey, p.tile.tier) * globalAtk;
+      }
+    }
+    this.sound.playUltimateChord();
+
+    if (id === 'spell_thunder') {
+      const cap = boardAtk * 18;
+      for (const m of this.monsters) {
+        const pct = m.isBoss && evo.extraValue > 0 ? Math.min(cap, m.hp * evo.extraValue) : 0;
+        m.hp -= Math.round(boardAtk * evo.powerScale * lvMult + pct);
+        m.hitFlash = 0.14;
+        if (evo.stage >= 4) this.applyFreezeWithImmunity(m, 1.2);
+      }
+    } else if (id === 'spell_frost') {
+      for (const m of this.monsters) {
+        this.applyFreezeWithImmunity(m, evo.secondaryValue);
+        m.slowTimer = Math.max(m.slowTimer, evo.extraValue);
+        if (evo.stage >= 5) m.dodgeRate = 0;
+        m.hp -= Math.round(boardAtk * evo.powerScale * lvMult);
+        m.hitFlash = 0.12;
+      }
+    } else if (id === 'spell_aegis') {
+      this.furnace.healByMaxRatio(Math.min(0.65, evo.powerScale));
+      this.furnace.addShield(Math.round(this.furnace.maxHp * Math.min(0.85, evo.secondaryValue)));
+      for (const p of this.pads) {
+        p.stunDebuffTimer = 0;
+        p.slowDebuffTimer = 0;
+        if (p.tile) p.tile.sealedTimer = 0;
+      }
+      if (evo.stage >= 5) {
+        for (const m of this.monsters) {
+          m.hp -= Math.round(boardAtk * evo.extraValue * lvMult);
+        }
+      }
+    } else if (id === 'spell_domain') {
+      this.domainBuffTimer = evo.extraValue;
+      this.domainSpeedBonus = evo.powerScale;
+      this.domainDmgBonus = evo.secondaryValue;
+      if (evo.stage >= 6) this.spiritStones += 90;
+    }
+
+    this.visualEvents.push({
+      kind: 'idiom_cast',
+      x: 0.5,
+      y: 0.45,
+      idiomName: `仙法·${evo.name}`,
+      color: evo.color
+    });
+    return true;
   }
 
   getDrawCost(): number {
@@ -404,7 +559,35 @@ export class TaihuangSession {
   }
 
   unlockPadWithSpirit(pad: TaihuangPad): boolean {
-    if (pad.unlocked || this.spiritStones < BALANCE_CONSTANTS.UNLOCK_CELL_COST) return false;
+    if (pad.unlocked) return false;
+    // v4.2 优先消耗【乾坤灵铲】开阵台，并有 30% 概率挖出聚灵阵眼或灵石矿！
+    if (this.shovelCount > 0) {
+      this.shovelCount -= 1;
+      pad.unlocked = true;
+      const roll = this.rng.next();
+      if (roll < 0.3) {
+        pad.veinBuff = this.rng.next() < 0.5 ? 'power' : 'speed';
+        this.visualEvents.push({
+          kind: 'float_text',
+          x: pad.x,
+          y: pad.y - 0.04,
+          text: pad.veinBuff === 'power' ? '挖出聚灵阵眼(+25%伤)!' : '挖出疾风阵眼(+25%速)!',
+          color: '#D97706'
+        });
+      } else if (roll < 0.5) {
+        this.spiritStones += 70;
+        this.visualEvents.push({
+          kind: 'float_text',
+          x: pad.x,
+          y: pad.y - 0.04,
+          text: '挖出灵石矿 +70',
+          color: '#D97706'
+        });
+      }
+      this.sound.playMerge(false);
+      return true;
+    }
+    if (this.spiritStones < BALANCE_CONSTANTS.UNLOCK_CELL_COST) return false;
     this.spiritStones -= BALANCE_CONSTANTS.UNLOCK_CELL_COST;
     pad.unlocked = true;
     this.sound.playMerge(false);
@@ -722,6 +905,9 @@ export class TaihuangSession {
     this.isBossStage = def.isBossWave;
     this.waveElementHint = def.waveElementHint;
     this.bossWarningText = '';
+    // v4.2 开波 2 秒路线光带预告
+    this.wavePreviewTimer = 2.0;
+    this.wavePreviewElement = def.groups[0]?.element ?? 'metal';
 
     this.spawnInterval = Math.max(0.28, def.spawnInterval * 0.58);
     this.spawnTimer = 0.4;
@@ -869,7 +1055,21 @@ export class TaihuangSession {
       }
     }
 
-    // 1. 魔渊起点按队列涌出妖潮
+    // 1. 魔渊起点按队列涌出妖潮 & v4.2 仙法冷却/路线预告衰减
+    if (this.spellGcdTimer > 0) this.spellGcdTimer = Math.max(0, this.spellGcdTimer - dt);
+    if (this.wavePreviewTimer > 0) this.wavePreviewTimer = Math.max(0, this.wavePreviewTimer - dt);
+    if (this.domainBuffTimer > 0) {
+      this.domainBuffTimer = Math.max(0, this.domainBuffTimer - dt);
+      if (this.domainBuffTimer <= 0) {
+        this.domainSpeedBonus = 0;
+        this.domainDmgBonus = 0;
+      }
+    }
+    for (const sp of IMMORTAL_SPELLS) {
+      if (this.spellCooldowns[sp.id] > 0) {
+        this.spellCooldowns[sp.id] = Math.max(0, this.spellCooldowns[sp.id] - dt);
+      }
+    }
     if (this.spawnQueue.length > 0) {
       this.spawnTimer -= dt;
       if (this.spawnTimer <= 0) {
@@ -1266,16 +1466,33 @@ export class TaihuangSession {
 
       const buffs = this.getPadBuffs(pad);
       const slowPenalty = pad.slowDebuffTimer > 0 ? 0.65 : 1.0;
-      const effectiveSpeed = (1 + buffs.atkSpeed) * castHaste * slowPenalty;
+      const isMelee = isTaihuangMeleeChar(t.charKey);
+      // v4.2 地形特质（高台灵峰远程+25%射程/+15%攻速；弯道隘口近战顺劈+20%范围）+ 地脉阵眼 + 共鸣 + 剑域统一加法池且硬封顶 3.8×
+      const highlandSpeed = !isMelee && pad.isHighland ? 0.15 : 0;
+      const veinSpeed = pad.veinBuff === 'speed' ? 0.25 : 0;
+      const veinPower = pad.veinBuff === 'power' ? 0.25 : 0;
+      const effectiveSpeed = Math.min(
+        PROGRESSION_CONFIG.maxAttackSpeedMult,
+        (1 +
+          buffs.atkSpeed +
+          highlandSpeed +
+          veinSpeed +
+          this.elementResonance.atkSpeedBonus +
+          (this.domainBuffTimer > 0 ? this.domainSpeedBonus : 0)) *
+          castHaste *
+          slowPenalty
+      );
       t.attackCooldown -= dt * effectiveSpeed;
       if (t.attackCooldown > 0) continue;
 
-      const isMelee = isTaihuangMeleeChar(t.charKey);
-      const range = isMelee
-        ? 0.26
+      const baseRange = isMelee
+        ? pad.isChokepoint
+          ? 0.31
+          : 0.26
         : cfg.kind === 'fusion' || t.charKey === 'xing' || t.charKey === 'long' || t.charKey === 'di'
           ? 0.64
           : 0.48;
+      const range = !isMelee && pad.isHighland ? baseRange * 1.25 : baseRange;
 
       const inRange = this.monsters.filter(
         (m) => m.hp > 0 && Math.hypot(m.x - pad.x, m.y - pad.y) <= range
@@ -1285,14 +1502,21 @@ export class TaihuangSession {
       t.attackCooldown = Math.max(0.28, cfg.atkInterval);
       pad.castAnimTimer = 0.24;
 
+      const suppressMult = 1 + this.getRealmSuppressionRatio();
+      const domainDmgMult = this.domainBuffTimer > 0 ? 1 + this.domainDmgBonus : 1.0;
       const panelAtk =
         getCharPanelAtk(t.charKey, t.tier) *
         globalAtkMult *
-        (1 + buffs.dmg) *
+        (1 + buffs.dmg + veinPower) *
+        suppressMult *
+        domainDmgMult *
         (cfg.kind === 'fusion' ? fusionBonus : 1);
-      const critRate = Math.min(0.92, cfg.critRate + extraCritRate + buffs.crit);
+      const critRate = Math.min(
+        0.95,
+        cfg.critRate + extraCritRate + buffs.crit + this.elementResonance.critRateBonus
+      );
       const critMult = cfg.critMult + extraCritMult;
-      const armorPen = Math.min(0.88, cfg.armorPen + extraArmorPen);
+      const armorPen = Math.min(0.92, cfg.armorPen + extraArmorPen + this.elementResonance.armorPenBonus);
 
       if (isMelee) {
         inRange.sort((a, b) => {
@@ -1539,6 +1763,14 @@ export class TaihuangSession {
       } else {
         if (idm.id === 'dian_shi_cheng_jin') {
           this.spiritStones += 180 + this.stage * 15;
+          // v4.2 补齐【点石成金】在太荒的随机 2 座低阶阵台升 1 阶
+          const lows = this.pads
+            .filter((p) => p.tile && p.tile.tier < MAX_TILE_TIER)
+            .sort((a, b) => a.tile!.tier - b.tile!.tier);
+          for (let k = 0; k < Math.min(2, lows.length); k++) {
+            lows[k].tile!.tier += 1;
+            lows[k].tile!.mergeAnimTimer = 0.35;
+          }
         }
         const dmg =
           (idm.flatBaseDmg * Math.max(1, Math.floor(this.stage * 0.5)) +
@@ -1604,6 +1836,9 @@ export class TaihuangSession {
       this.furnace.healByMaxRatio(0.05);
     }
     this.spiritStones += 28 + Math.min(180, Math.floor(this.stage * 1.5));
+    if (this.pads.some((p) => !p.unlocked) && this.stagesClearedThisRun % 2 === 0) {
+      this.shovelCount += 1;
+    }
     this.save.persist();
 
     if (this.stage >= 1500) {

@@ -33,8 +33,10 @@ async function bootstrapWeb(): Promise<void> {
 
   let logicalW = 390;
   let logicalH = 844;
+  let lockedDpr = 0;
 
   function resize(): void {
+    if (lockedDpr > 0) return;
     const rect = shell.getBoundingClientRect();
     const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
     logicalW = Math.max(320, rect.width);
@@ -43,6 +45,25 @@ async function bootstrapWeb(): Promise<void> {
     canvas.height = Math.round(logicalH * dpr);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   }
+
+  (window as any).__HX_APP__ = {
+    app,
+    save,
+    session,
+    lockResolution(lw: number, lh: number, dpr: number) {
+      lockedDpr = dpr;
+      logicalW = lw;
+      logicalH = lh;
+      canvas.width = Math.round(lw * dpr);
+      canvas.height = Math.round(lh * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      app.render(ctx, logicalW, logicalH);
+    },
+    capturePng(): string {
+      app.render(ctx, logicalW, logicalH);
+      return canvas.toDataURL('image/png');
+    }
+  };
 
   window.addEventListener('resize', resize);
   resize();

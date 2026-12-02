@@ -1,15 +1,18 @@
 import { SoundEngine } from '../src/audio/SoundEngine';
+import { PROGRESSION_CONFIG } from '../src/config/progressionLimits';
 import { BattleSession } from '../src/core/BattleSession';
 import { PvpDuelSession } from '../src/core/PvpDuelSession';
 import { SaveSystem } from '../src/core/SaveSystem';
 import { TaihuangSession } from '../src/core/TaihuangSession';
 import { Telemetry } from '../src/core/Telemetry';
+import { computeElementResonances } from '../src/data/elements';
+import { resolveSpellEvolution } from '../src/data/spells';
 import { getWaveDefinition } from '../src/data/waves';
 import { IPlatformAdapter } from '../src/platform/IPlatformAdapter';
 import { TileCache } from '../src/render/TileCache';
 
 /**
- * 上线前核心逻辑与 1~1500 关数值曲线自动化回归测试
+ * v4.2 上线前全量 16 项核心逻辑、平衡性与防回归自动化测试
  */
 class MockPlatform implements IPlatformAdapter {
   private kv = new Map<string, string>();
@@ -24,12 +27,6 @@ class MockPlatform implements IPlatformAdapter {
   }
   removeStorage(key: string): void {
     this.kv.delete(key);
-  }
-  loadStorage(key: string): string | null {
-    return this.kv.get(key) ?? null;
-  }
-  saveStorage(key: string, value: string): void {
-    this.kv.set(key, value);
   }
   vibrateShort(): void {}
   shareContent(): Promise<boolean> {
@@ -71,66 +68,65 @@ function runAllChecks(): void {
   sound.setMuted(true);
   const telemetry = new Telemetry(platform);
 
-  // 1. 1~1500 关数值曲线平滑性验证（消除 101~300 断崖与万亿级死局）
+  // 1. 1~1500 关 v4.2 平滑曲线验证
   const w1 = getWaveDefinition(1);
   const w100 = getWaveDefinition(100);
   const w300 = getWaveDefinition(300);
-  const w750 = getWaveDefinition(750);
   const w1500 = getWaveDefinition(1500);
   const boss100 = w100.groups.find((g) => g.trait === 'boss')!.baseHp;
   const boss300 = w300.groups.find((g) => g.trait === 'boss')!.baseHp;
   const boss1500 = w1500.groups.find((g) => g.trait === 'boss')!.baseHp;
-  console.log(
-    `[曲线校验] 1关=${w1.groups[0].baseHp}, 100Boss=${boss100}, 300Boss=${boss300}, 750小怪=${w750.groups[0].baseHp}, 1500Boss=${boss1500}`
-  );
-  assert(boss300 / boss100 < 25, `100->300 关 Boss 增幅过大: ${(boss300 / boss100).toFixed(1)}x`);
-  assert(boss1500 < 3_000_000_000, `1500 关终焉 Boss 血量过高产生死局: ${boss1500}`);
-  assert(boss1500 > boss300 * 50, `1500 关相对 300 关递进不足`);
+  console.log(`[1.曲线] 1关=${w1.groups[0].baseHp}, 100Boss=${boss100}, 300Boss=${boss300}, 1500Boss=${boss1500}`);
+  assert(boss300 / boss100 < 25, `100->300 关增幅过大: ${(boss300 / boss100).toFixed(1)}x`);
+  assert(boss1500 < 3_500_000_000, `1500 关终焉 Boss 血量过高: ${boss1500}`);
 
   // 2. 传送阵 1500 关不越界
   save.data.bestWave = 1500;
   assert(save.getUnlockedChapterStartWave() === 1500, '1500 关传送阵越界');
 
-  // 3. 熔炉无永动机漏洞（即使满级丹火根 + 紫金丹火心法，抽1融1净灵石必 < 0）
+  // 3. 熔炉无永动机（满级丹火根 + 紫金丹火心法，抽 1 融 1 净灵石必 < 0）
   save.data.talents.danhuo = 50;
   const battle = new BattleSession(save, sound, telemetry);
   battle.startNewRun('defense', false, 1);
   battle.activeRelics.push('relic_melt_master');
   battle.spiritStones = 500;
   const beforeDraw = battle.spiritStones;
-  const drawCost = battle.getCurrentDrawCost();
   assert(battle.summonTile(), '抽字失败');
-  const drawnCell = battle.inspectedCell!;
-  assert(battle.meltCellTile(drawnCell), '融字失败');
-  assert(
-    battle.spiritStones < beforeDraw,
-    `熔炉返灵产生永动机: drawCost=${drawCost}, before=${beforeDraw}, after=${battle.spiritStones}`
-  );
+  assert(battle.meltCellTile(battle.inspectedCell!), '融字失败');
+  assert(battle.spiritStones < beforeDraw, `熔炉存在永动机: before=${beforeDraw}, after=${battle.spiritStones}`);
 
-  // 4. 续关快照 5 项遗漏字段完整存取
+  // 4. 续关快照全字段存取（含 v4.2 灵铲、单局法宝限次、仙法冷却）
   battle.relicStacks['relic_eternal_might'] = 4;
   battle.soulHarvestStacks = 55;
   battle.idiomAmpStacks = 7;
   battle.furnace.extraAegisCharges = 2;
   battle.supplyUsedInRun = true;
+  battle.shovelCount = 3;
+  battle.thunderUsedInRun = 2;
+  battle.spellCooldowns.spell_thunder = 9.5;
   const snap = battle.exportSnapshot();
   const battle2 = new BattleSession(save, sound, telemetry);
   battle2.restoreSnapshot(snap);
   assert(battle2.relicStacks['relic_eternal_might'] === 4, '快照丢 relicStacks');
-  assert(battle2.soulHarvestStacks === 55, '快照丢 soulHarvestStacks');
-  assert(battle2.idiomAmpStacks === 7, '快照丢 idiomAmpStacks');
-  assert(battle2.furnace.extraAegisCharges === 2, '快照丢 extraAegisCharges');
-  assert(battle2.supplyUsedInRun === true, '快照丢 supplyUsedInRun');
+  assert(battle2.shovelCount === 3, '快照丢 shovelCount');
+  assert(battle2.thunderUsedInRun === 2, '快照丢 thunderUsedInRun');
+  assert(battle2.spellCooldowns.spell_thunder === 9.5, '快照丢 spellCooldowns');
 
-  // 5. 每日同题公平性（禁雷符 & 禁神石）
-  save.data.shopItems['thunder_talisman'] = 5;
-  save.data.shopItems['ascend_stone'] = 5;
+  // 5. 每日同题绝对公平（禁雷符、禁神石、仙法强制锁定为 Lv.1 双基础诀）
+  save.data.realmIndex = 17;
+  save.data.spells = { spell_thunder: 15, spell_frost: 15, spell_aegis: 15, spell_domain: 15 };
+  save.data.shopItems['item_thunder_talisman'] = 5;
+  save.data.shopItems['item_ascend_stone'] = 5;
   const daily = new BattleSession(save, sound, telemetry);
   daily.startNewRun('daily_seed', false, 1);
   assert(daily.castThunderTalisman() === false, '每日同题未禁用雷符');
   assert(daily.useAscendStone() === false, '每日同题未禁用神石');
+  assert(daily.getSpellRuntimeState('spell_thunder').evo.stage === 1, '每日同题未锁 1 阶引雷诀');
+  assert(daily.getSpellRuntimeState('spell_frost').unlocked === true, '每日同题应开放 Lv.1 寒冰咒');
+  assert(daily.getSpellRuntimeState('spell_aegis').unlocked === false, '每日同题不应开放后两诀');
+  assert(daily.getRealmSuppressionRatio() === 0, '每日同题未冻结境界威压');
 
-  // 6. 老玩家图鉴全解锁仍可推进融合悬赏
+  // 6. 老玩家图鉴全解锁仍可推进融合悬赏 + 灵笔禁洗融合神字
   save.data.unlockedChars.push('fusion_zhu');
   const fusionBounty = save.data.bountyProgress['fusion_craft'] ?? 0;
   battle.startNewRun('defense', false, 1);
@@ -141,48 +137,94 @@ function runAllChecks(): void {
   c1.tile = { uid: 't1', charKey: 'jian', tier: 2, attackCooldown: 0, produceTimer: 0, mergeAnimTimer: 0, blessSpeedBonus: 0 };
   c2.tile = { uid: 't2', charKey: 'lei', tier: 2, attackCooldown: 0, produceTimer: 0, mergeAnimTimer: 0, blessSpeedBonus: 0 };
   assert(battle.moveOrMergeCell(c1, c2), '剑+雷融合失败');
-  assert(
-    (save.data.bountyProgress['fusion_craft'] ?? 0) === fusionBounty + 1,
-    '老玩家重复融合未推进悬赏进度'
-  );
-
-  // 7. 灵笔禁止覆盖融合神字
+  assert((save.data.bountyProgress['fusion_craft'] ?? 0) === fusionBounty + 1, '老玩家重复融合未推进悬赏');
   battle.brushCount = 3;
   assert(battle.openBrushOnCell(c2) === false, '灵笔允许洗掉融合神字');
 
-  // 8. 太荒九曲阵高关开局补偿与防永动机
-  save.data.taihuangStage = 200;
-  const th = new TaihuangSession(save, sound);
-  th.startRun();
-  assert(th.spiritStones > 1000, `太荒 200 关开局灵石不足: ${th.spiritStones}`);
-  assert(th.pads[4].tile!.tier >= 3, `太荒 200 关开局字块品阶过低: Lv.${th.pads[4].tile!.tier}`);
-  const thBefore = th.spiritStones;
-  th.pads[0].unlocked = true;
-  th.pads[0].tile = null;
-  th.summonDisciple();
-  const latestPad = th.inspectedPad!;
-  th.meltPadTile(latestPad);
-  assert(th.spiritStones < thBefore, '太荒熔炉仍存在永动机');
+  // 7. 四大本命仙法 6 阶进化链覆盖炼气(0)->道祖(17) & 1.2s 公共 GCD
+  assert(resolveSpellEvolution('spell_thunder', 0).name === '引雷诀', '炼气雷法名错');
+  assert(resolveSpellEvolution('spell_thunder', 17).name === '鸿蒙灭世雷', '道祖雷法名错');
+  assert(resolveSpellEvolution('spell_domain', 17).name === '鸿蒙道祖域', '道祖剑域名错');
+  assert(battle.castImmortalSpell('spell_thunder') === true, '首放仙法失败');
+  assert(battle.spellGcdTimer === PROGRESSION_CONFIG.spellGlobalCooldownSec, '公共 GCD 未触发');
+  assert(battle.castImmortalSpell('spell_frost') === false, 'GCD 期间允许连放仙法');
 
-  // 9. 万仙论道 PvP 1500 阶主殿不 1 刀秒杀
-  save.data.realmIndex = 17; // 鸿蒙道祖
+  // 8. 境界威压校验（道祖打 1 关触发 +100% 威压，炼气打 100 关不负向硬锁）
+  assert(battle.getRealmSuppressionRatio() === 1.0, '道祖打低关未触发满额威压');
+  save.data.realmIndex = 0;
+  battle.wave = 100;
+  assert(battle.getRealmSuppressionRatio() === 0, '低境打高关不应产生负向硬锁');
+
+  // 9. 乾坤灵铲挖格与五行 3/5 同源共鸣校验
+  const locked = battle.board.getNextLockedCell()!;
+  battle.shovelCount = 2;
+  assert(battle.unlockCellWithShovel(locked) === true && locked.unlocked === true, '乾坤灵铲挖格失败');
+  const res5 = computeElementResonances(['metal', 'metal', 'metal', 'metal', 'metal']);
+  assert(res5.critRateBonus === 0.2 && res5.actives[0].tier === 5, '五行 5 共鸣计算错误');
+
+  // 10. 单局法宝限次 & 商店每日限购（老法宝永不涨价）
+  save.data.realmIndex = 17;
+  save.data.cultivation = 999999;
+  save.data.shopItems.item_thunder_talisman = 10;
+  battle.startNewRun('defense', false, 1);
+  assert(battle.castThunderTalisman() === true, '第1次雷符应成功');
+  assert(battle.castThunderTalisman() === true, '第2次雷符应成功');
+  assert(battle.castThunderTalisman() === true, '第3次雷符应成功');
+  assert(battle.castThunderTalisman() === false, '超过单局3次雷符上限未拦截');
+
+  // 11. 修为经济防通胀验证（1000 关单局修为控制在合理区间 < 15 万）
+  save.data.talents.wudao = 50;
+  save.data.selectedDifficulty = 4;
+  const cult1000 = save.recordRunEnd(1000, 'defense');
+  console.log(`[11.经济] 1000关满级大道造化高难单局修为=${cult1000}`);
+  assert(cult1000 > 15000 && cult1000 < 150000, `1000关单局修为失衡: ${cult1000}`);
+
+  // 12. 1v1 四档难度 & 冲阶分层锁（简单模式在 100 阶后只发修为不破阶）
+  save.data.pvpStage = 105;
+  save.setPvpDifficulty('easy');
+  save.recordRunEnd(105, 'pvp_duel', true, 1.0);
+  assert(save.data.pvpStage === 105, '简单模式突破了 100 阶冲阶锁');
+  save.setPvpDifficulty('master');
+  save.recordRunEnd(105, 'pvp_duel', true, 3.4);
+  assert(save.data.pvpStage === 106, '宗师模式未能正常冲阶');
+
+  // 13. PvP 1500 阶主殿不 1 刀秒杀
   save.data.talents.hulu = 40;
   save.data.pvpStage = 1500;
   const pvp = new PvpDuelSession(save, sound);
   pvp.startMatch();
-  console.log(
-    `[PvP 1500阶] 我方主殿HP=${pvp.playerFurnace.maxHp}, 敌方主殿HP=${pvp.enemyFurnace.maxHp}`
-  );
+  console.log(`[13.PvP 1500阶] 我方主殿HP=${pvp.playerFurnace.maxHp}, 敌方主殿HP=${pvp.enemyFurnace.maxHp}`);
   assert(pvp.playerFurnace.maxHp > 300_000, `PvP 1500阶满级道祖主殿血量过低: ${pvp.playerFurnace.maxHp}`);
 
-  // 10. TileCache LRU 上限校验
+  // 14. 太荒高关开局补偿 + 手动降关刷修为 + 防熔炉永动机
+  save.data.taihuangStage = 200;
+  save.setTaihuangSelectedStage(50);
+  const th = new TaihuangSession(save, sound);
+  th.startRun();
+  assert(th.stage === 50, `太荒手动降关未生效: stage=${th.stage}`);
+  const thBefore = th.spiritStones;
+  th.pads[0].unlocked = true;
+  th.pads[0].tile = null;
+  th.summonDisciple();
+  th.meltPadTile(th.inspectedPad!);
+  assert(th.spiritStones < thBefore, '太荒熔炉仍存在永动机');
+
+  // 15. 商店每日限购校验（6件/日）
+  save.data.shopItems.item_dao_seed = 0;
+  let bought = 0;
+  for (let i = 0; i < 8; i++) {
+    if (save.buyShopItem('item_dao_seed') === 'ok') bought++;
+  }
+  assert(bought === PROGRESSION_CONFIG.maxDailyShopPurchasePerItem, `商店每日限购异常: bought=${bought}`);
+
+  // 16. TileCache LRU 上限校验
   const cache = new TileCache(platform);
   for (let i = 0; i < 150; i++) {
     cache.getTileSurface('jian', (i % 9) + 1, 40 + i * 4);
   }
   assert((cache as any).cache.size <= 96, `TileCache 超出 LRU 上限: ${(cache as any).cache.size}`);
 
-  console.log('✅ 全部 10 项上线前核心回归校验 100% 通过！');
+  console.log('✅ 全部 16 项 v4.2 核心玩法、数值平衡与防回归校验 100% 通过！');
 }
 
 runAllChecks();

@@ -1,8 +1,15 @@
 import { BALANCE_CONSTANTS, CLOUD_CONFIG, FEATURE_FLAGS } from '../config/featureFlags';
+import {
+  getPvpDifficultyConfig,
+  PROGRESSION_CONFIG,
+  PvpDifficultyConfig,
+  PvpDifficultyId
+} from '../config/progressionLimits';
 import { BountyTaskType, getTodayBounties } from '../data/bounties';
 import { ALL_CHARS_MAP, SECRET_UNLOCK_CHARS } from '../data/chars';
 import { getPvpArenaConfig, PvpArenaId } from '../data/pvpArenas';
 import { SHOP_ITEMS, ShopItemId } from '../data/shop';
+import { getSpellUpgradeCost, IMMORTAL_SPELLS_MAP, SpellId } from '../data/spells';
 import {
   DIFFICULTY_TIERS,
   getRealmStage,
@@ -29,6 +36,8 @@ export interface PlayerSaveData {
   taihuangStage: number; // 模式三：太荒九曲塔防当前关卡 (1..1500)
   bestTaihuangWave: number; // 模式三历史最高通关记录
   selectedArenaId: PvpArenaId; // 个人对战当前选择的修仙古战场
+  pvpDifficulty: PvpDifficultyId; // v4.2 个人匹配四档难度（简单/普通/困难/宗师）
+  taihuangSelectedStage: number; // v4.2 太荒手动选关（0 表示默认最高关，>0 表示手动降关刷修为）
   selectedDifficulty: number; // 0..4 五阶秘境难度
   regionCode: string; // 天骄排行榜所属九州地域代号（免定位权限，玩家可自由切换）
   dailyBestMap: Record<string, number>;
@@ -37,7 +46,11 @@ export interface PlayerSaveData {
   lastSignDate: string;
   bonusBrushPool: number;
   shopItems: Record<ShopItemId, number>;
+  shopDailyDateKey: string;
+  shopDailyBought: Record<string, number>;
   lastFreeShopGiftDate: string;
+  /** v4.2 四大本命仙法研习重数（0=未解锁，1..20=已习得重数） */
+  spells: Record<SpellId, number>;
 
   /**
    * 一期无广告福利预留计数（按今日日期重置）：
@@ -95,6 +108,13 @@ const DEFAULT_BOUNTY_PROGRESS: Record<BountyTaskType, number> = {
   idiom_trigger: 0
 };
 
+const DEFAULT_SPELLS: Record<SpellId, number> = {
+  spell_thunder: 1, // 炼气境初始免费送 Lv.1《引雷诀》
+  spell_frost: 0,
+  spell_aegis: 0,
+  spell_domain: 0
+};
+
 const DEFAULT_SAVE: PlayerSaveData = {
   cultivation: 0,
   realmIndex: 0,
@@ -104,6 +124,8 @@ const DEFAULT_SAVE: PlayerSaveData = {
   taihuangStage: 1,
   bestTaihuangWave: 0,
   selectedArenaId: 'qingyun',
+  pvpDifficulty: 'normal',
+  taihuangSelectedStage: 0,
   selectedDifficulty: 0,
   regionCode: 'lingnan',
   dailyBestMap: {},
@@ -120,7 +142,10 @@ const DEFAULT_SAVE: PlayerSaveData = {
     item_ascend_stone: 0,
     item_extra_aegis: 0
   },
+  shopDailyDateKey: '',
+  shopDailyBought: {},
   lastFreeShopGiftDate: '',
+  spells: { ...DEFAULT_SPELLS },
   welfareDateKey: '',
   settleWelfareUsedToday: 0,
   supplyWelfareUsedToday: 0,
@@ -179,6 +204,19 @@ export class SaveSystem {
       shopItems: {
         ...DEFAULT_SAVE.shopItems,
         ...(parsed?.shopItems ?? {})
+      },
+      shopDailyDateKey: String(parsed?.shopDailyDateKey ?? ''),
+      shopDailyBought: {
+        ...(parsed?.shopDailyBought ?? {})
+      },
+      pvpDifficulty: (['easy', 'normal', 'hard', 'master'].includes(parsed?.pvpDifficulty)
+        ? parsed.pvpDifficulty
+        : 'normal') as PvpDifficultyId,
+      taihuangSelectedStage: Math.max(0, Number(parsed?.taihuangSelectedStage ?? 0)),
+      spells: {
+        ...DEFAULT_SPELLS,
+        ...(parsed?.spells ?? {}),
+        spell_thunder: Math.max(1, Number(parsed?.spells?.spell_thunder ?? 1))
       },
       talents: {
         ...DEFAULT_TALENTS,
@@ -457,6 +495,11 @@ export class SaveSystem {
       this.data.bountyClaimedIds = [];
       dirty = true;
     }
+    if (this.data.shopDailyDateKey !== today) {
+      this.data.shopDailyDateKey = today;
+      this.data.shopDailyBought = {};
+      dirty = true;
+    }
     if (dirty) this.persist();
   }
 
@@ -485,7 +528,8 @@ export class SaveSystem {
     if (this.data.bountyClaimedIds.includes(q.id)) return null;
 
     this.data.bountyClaimedIds.push(q.id);
-    const cult = Math.round(q.rewardCultivation * mult);
+    const realmGrowth = 1 + this.data.realmIndex * 0.45;
+    const cult = Math.round(q.rewardCultivation * mult * realmGrowth);
     this.data.cultivation += cult;
     if (q.rewardTalisman > 0) {
       this.data.shopItems.item_thunder_talisman =
@@ -591,12 +635,71 @@ export class SaveSystem {
     if (!this.canSignToday()) return null;
     const dayIdx = this.data.signTotalDays % 7;
     const reward = SEVEN_DAY_REWARDS[dayIdx];
+    const realmGrowth = 1 + this.data.realmIndex * 0.45;
+    const scaledCultivation = Math.round(reward.cultivation * realmGrowth);
     this.data.lastSignDate = SeededRng.getTodayKey();
     this.data.signTotalDays += 1;
-    this.data.cultivation += reward.cultivation;
+    this.data.cultivation += scaledCultivation;
     this.data.bonusBrushPool += reward.bonusBrush;
     this.persist();
-    return reward;
+    return { ...reward, cultivation: scaledCultivation };
+  }
+
+  /** v4.2 本命仙法：查询重数、当前境界可研习上限、解锁/升重 */
+  getSpellLevel(id: SpellId): number {
+    return Math.max(0, this.data.spells?.[id] ?? 0);
+  }
+
+  getSpellLevelCap(): number {
+    const realmCap = getRealmStage(this.data.realmIndex).talentCap;
+    return Math.min(PROGRESSION_CONFIG.maxSpellLevel, Math.max(3, Math.floor(realmCap * 0.42)));
+  }
+
+  upgradeSpell(id: SpellId): 'ok' | 'locked_realm' | 'max_level' | 'no_cultivation' {
+    const cfg = IMMORTAL_SPELLS_MAP[id];
+    const curLv = this.getSpellLevel(id);
+    if (curLv === 0 && this.data.realmIndex < cfg.unlockRealmIndex) return 'locked_realm';
+    const cap = this.getSpellLevelCap();
+    if (curLv >= cap) return 'max_level';
+    const cost = getSpellUpgradeCost(id, curLv);
+    if (this.data.cultivation < cost) return 'no_cultivation';
+    this.data.cultivation -= cost;
+    this.data.spells[id] = curLv + 1;
+    this.persist();
+    return 'ok';
+  }
+
+  /** v4.2 1v1 万仙论道四档匹配难度 */
+  getPvpDifficultyConfig(): PvpDifficultyConfig {
+    return getPvpDifficultyConfig(this.data.pvpDifficulty);
+  }
+
+  setPvpDifficulty(id: PvpDifficultyId): boolean {
+    const cfg = getPvpDifficultyConfig(id);
+    if (this.data.realmIndex < cfg.unlockRealmIndex) return false;
+    this.data.pvpDifficulty = id;
+    this.persist();
+    return true;
+  }
+
+  /** v4.2 太荒手动降关选择（1 ~ taihuangStage，0 表示默认挑战当前最高关） */
+  getTaihuangStartStage(): number {
+    const maxUnlocked = Math.max(1, Math.min(PROGRESSION_CONFIG.maxStage, this.data.taihuangStage));
+    if (this.data.taihuangSelectedStage <= 0) return maxUnlocked;
+    return Math.max(1, Math.min(maxUnlocked, this.data.taihuangSelectedStage));
+  }
+
+  setTaihuangSelectedStage(stage: number): void {
+    const maxUnlocked = Math.max(1, Math.min(PROGRESSION_CONFIG.maxStage, this.data.taihuangStage));
+    this.data.taihuangSelectedStage = stage <= 0 || stage >= maxUnlocked ? 0 : Math.max(1, Math.min(maxUnlocked, stage));
+    this.persist();
+  }
+
+  /** 每日万宝仙阁剩余限购次数（老商品永不涨价，防后期无限囤道具破坏策略） */
+  getRemainingDailyShopBuy(itemId: ShopItemId): number {
+    this.ensureDailyCyclesFresh();
+    const bought = this.data.shopDailyBought?.[itemId] ?? 0;
+    return Math.max(0, PROGRESSION_CONFIG.maxDailyShopPurchasePerItem - bought);
   }
 
   /** 万宝仙阁参悟购买秘传真言（需满足对应修仙大境界 + 修为） */
@@ -676,10 +779,12 @@ export class SaveSystem {
     return newlyUnlocked;
   }
 
-  buyShopItem(itemId: ShopItemId): 'ok' | 'locked_realm' | 'max_stack' | 'no_cultivation' {
+  buyShopItem(itemId: ShopItemId): 'ok' | 'locked_realm' | 'max_stack' | 'no_cultivation' | 'daily_limit' {
+    this.ensureDailyCyclesFresh();
     const cfg = SHOP_ITEMS.find((i) => i.id === itemId);
     if (!cfg) return 'max_stack';
     if (this.data.realmIndex < (cfg.unlockRealmIndex ?? 0)) return 'locked_realm';
+    if (this.getRemainingDailyShopBuy(itemId) <= 0) return 'daily_limit';
 
     const curCount =
       itemId === 'item_brush'
@@ -695,6 +800,7 @@ export class SaveSystem {
     } else {
       this.data.shopItems[itemId] = curCount + 1;
     }
+    this.data.shopDailyBought[itemId] = (this.data.shopDailyBought[itemId] ?? 0) + 1;
     this.persist();
     return 'ok';
   }
@@ -918,7 +1024,14 @@ export class SaveSystem {
       }
     } else if (mode === 'pvp_duel') {
       if (pvpWon) {
-        this.data.pvpStage = Math.min(1500, Math.max(this.data.pvpStage, reachedWave + 1));
+        // v4.2 冲阶分层锁：简单/普通/困难各自可冲至对应阶数上限；超上限仍可获胜拿全额修为但需切高难度方能继续冲榜！
+        const pvpDiff = this.getPvpDifficultyConfig();
+        if (reachedWave < pvpDiff.maxRankAdvanceStage) {
+          this.data.pvpStage = Math.min(
+            PROGRESSION_CONFIG.maxStage,
+            Math.max(this.data.pvpStage, reachedWave + 1)
+          );
+        }
         this.addBountyProgress('pvp_win_or_tower', 1);
       }
     } else if (mode === 'taihuang_num') {
@@ -934,21 +1047,24 @@ export class SaveSystem {
       }
     }
 
-    const wudaoBonus = 1 + (this.data.talents.wudao ?? 0) * 0.06;
+    // v4.2 修为经济防通胀曲线：大道造化边际平滑封顶 2.4x + 高关对数平滑，1000 关高难控制在 3~8 万修为
+    const wudaoLv = this.data.talents.wudao ?? 0;
+    const wudaoBonus = 1 + Math.min(1.4, Math.sqrt(wudaoLv) * 0.2);
     const diffMult = this.getActiveDifficultyConfig().cultivationMult;
     const modeMult =
       mode === 'endless_tower'
         ? 1.25 * diffMult
         : mode === 'pvp_duel'
-          ? (pvpWon ? 1.55 : 0.72) * extraMult
+          ? (pvpWon ? 1.45 : 0.65) * extraMult
           : mode === 'taihuang_num'
-            ? 1.3 * diffMult * extraMult
+            ? 1.25 * diffMult * extraMult
             : 1.0 * diffMult;
 
+    const effWave = Math.max(1, reachedWave);
     const baseGain =
       mode === 'pvp_duel'
-        ? 36 + reachedWave * 16 + Math.pow(reachedWave, 1.32) * 3.5
-        : reachedWave * 9 + Math.floor(Math.pow(reachedWave, 1.35) * 1.9);
+        ? 34 + effWave * 6.5 + Math.pow(effWave, 0.86) * 14
+        : 16 + effWave * 4.8 + Math.pow(effWave, 0.82) * 12;
 
     const earned = Math.max(12, Math.round(baseGain * modeMult * wudaoBonus));
     this.data.cultivation += earned;

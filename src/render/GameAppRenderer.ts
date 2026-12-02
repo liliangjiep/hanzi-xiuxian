@@ -1,5 +1,6 @@
 import { SoundEngine } from '../audio/SoundEngine';
 import { BALANCE_CONSTANTS, FEATURE_FLAGS } from '../config/featureFlags';
+import { PVP_DIFFICULTIES } from '../config/progressionLimits';
 import { BattleSession } from '../core/BattleSession';
 import { PvpDuelSession } from '../core/PvpDuelSession';
 import { SeededRng } from '../core/rng';
@@ -26,8 +27,14 @@ import {
   REGIONS
 } from '../data/leaderboard';
 import { formatCompactNum, PALETTE, TIER_STYLES } from '../data/palette';
-import { getPvpArenaConfig } from '../data/pvpArenas';
+import { getPvpArenaConfig, PVP_ARENAS } from '../data/pvpArenas';
 import { SHOP_ITEMS } from '../data/shop';
+import {
+  getSpellCooldownSec,
+  getSpellUpgradeCost,
+  IMMORTAL_SPELLS,
+  resolveSpellEvolution
+} from '../data/spells';
 import {
   getRealmAvatarPower,
   getRealmStage,
@@ -62,7 +69,7 @@ export interface SafeAreaInsets {
 }
 
 type CodexTab = 'fusion' | 'secret' | 'basic' | 'idiom' | 'counter_boss';
-type RealmEraTab = 'mortal' | 'immortal';
+type RealmEraTab = 'mortal' | 'immortal' | 'spells';
 
 export class GameAppRenderer {
   public screen: AppScreen = 'home';
@@ -70,6 +77,8 @@ export class GameAppRenderer {
   private animTime = 0;
   private toastText = '';
   private toastTimer = 0;
+  private pvpPrepModalOpen = false;
+  private breakthroughFlashTimer = 0;
   private safeArea: SafeAreaInsets = {
     top: 0,
     bottom: 0,
@@ -79,6 +88,7 @@ export class GameAppRenderer {
 
   // 各二级页面分页状态
   private codexTab: CodexTab = 'fusion';
+  private codexPage = 0;
   private talentTab: TalentCategory = 'root';
   private realmEraTab: RealmEraTab = 'mortal';
   private rankTab: LeaderboardTab = 'endless';
@@ -452,20 +462,33 @@ export class GameAppRenderer {
     ctx.fillStyle = PALETTE.inkChar;
     ctx.fillText('炼气筑基 · 破界飞升 · 十八重仙途证道祖', w / 2, subTagY + 11.5);
 
-    // 中央青玉护宗丹炉
+    // 中央青玉护宗丹炉（v4.2 随 18 重境界 4 阶视觉进化：青铜古炉 -> 翡翠青玉炉 -> 紫金八卦仙鼎 -> 鸿蒙九龙圣鼎）
     const centerY = h * 0.382;
     const bobOffset = Math.sin(this.animTime * 2.1) * 4.5;
     const auraRadius = Math.min(w * 0.22, 84);
+    const rIdx = this.save.data.realmIndex;
+    const furnaceTierColor =
+      rIdx >= 10 ? '#F59E0B' : rIdx >= 5 ? '#7C3AED' : rIdx >= 2 ? '#2F9E77' : 'rgba(201, 138, 43, 0.45)';
+    const furnaceTierName =
+      rIdx >= 10 ? '鸿蒙九龙圣鼎' : rIdx >= 5 ? '紫金八卦仙鼎' : rIdx >= 2 ? '翡翠青玉灵炉' : '青铜古丹炉';
 
     ctx.save();
     ctx.translate(w / 2, centerY + 12);
-    ctx.rotate(this.animTime * 0.28);
-    ctx.strokeStyle = 'rgba(201, 138, 43, 0.36)';
-    ctx.lineWidth = 1.5;
+    ctx.rotate(this.animTime * (rIdx >= 10 ? 0.52 : 0.28));
+    ctx.strokeStyle = furnaceTierColor;
+    ctx.lineWidth = rIdx >= 5 ? 2.2 : 1.5;
     ctx.setLineDash([8, 6]);
     ctx.beginPath();
     ctx.arc(0, 0, auraRadius, 0, Math.PI * 2);
     ctx.stroke();
+    if (rIdx >= 10) {
+      ctx.rotate(-this.animTime * 0.9);
+      ctx.strokeStyle = 'rgba(124, 58, 237, 0.55)';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.arc(0, 0, auraRadius * 0.84, 0, Math.PI * 2);
+      ctx.stroke();
+    }
     ctx.setLineDash([]);
     ctx.restore();
 
@@ -474,6 +497,9 @@ export class GameAppRenderer {
     if (furnaceImg) {
       ctx.drawImage(furnaceImg, (w - fSize) / 2, centerY - fSize / 2 + bobOffset, fSize, fSize);
     }
+    ctx.font = `bold 10px ${SERIF_FONT}`;
+    ctx.fillStyle = rIdx >= 10 ? '#B45309' : PALETTE.inkMuted;
+    ctx.fillText(`✦ ${furnaceTierName} ✦`, w / 2, centerY + fSize / 2 + 8);
 
     const chapterStart = this.save.getUnlockedChapterStartWave();
     if (chapterStart > 1) {
@@ -599,6 +625,7 @@ export class GameAppRenderer {
     const row2Y = row1Y + subH + 8;
     const miniH = 54;
     const curArena = getPvpArenaConfig(this.save.data.selectedArenaId);
+    const curPvpDiff = this.save.getPvpDifficultyConfig();
     this.drawPlaqueButton(
       ctx,
       'secondary',
@@ -607,12 +634,11 @@ export class GameAppRenderer {
       subW,
       miniH,
       '万仙论道 1v1',
-      `第 ${this.save.data.pvpStage} 阶 · ${curArena.name.slice(0, 4)}`
+      `第${this.save.data.pvpStage}阶 · ${curPvpDiff.name}·${curArena.name.slice(0, 3)}`
     );
     this.registerButton('mode_pvp_start', 18, row2Y, subW, miniH, () => {
-      this.sound.playUltimateChord();
-      this.pvpSession.startMatch();
-      this.screen = 'pvp_battle';
+      this.sound.playClick();
+      this.pvpPrepModalOpen = true;
     });
 
     const thStage = this.save.data.taihuangStage;
@@ -752,6 +778,141 @@ export class GameAppRenderer {
     ctx.fillText('抵制不良游戏，拒绝盗版游戏。注意自我保护，谨防受骗上当。', w / 2, noticeY, w - 20);
     ctx.fillText('适度游戏益脑，沉迷游戏伤身。合理安排时间，享受健康生活。', w / 2, noticeY + 11, w - 20);
     ctx.restore();
+
+    // v4.2 万仙论道 1v1 战前【演武帖】备战弹窗（大按钮选四档难度 + 六大古战场）
+    if (this.pvpPrepModalOpen) {
+      this.renderPvpPrepModal(ctx, w, h);
+    }
+  }
+
+  /** v4.2 万仙论道 1v1 战前【演武帖】备战弹窗：四档难度自选 + 六大古战场大按钮 */
+  private renderPvpPrepModal(ctx: CanvasRenderingContext2D, w: number, h: number): void {
+    this.drawModalBackdrop(ctx, w, h);
+    const mw = w - 28;
+    const mh = Math.min(h - 60, 468);
+    const mx = 14;
+    const my = (h - mh) / 2;
+    this.drawScrollPanel(ctx, mx, my, mw, mh, '万仙论道 · 演武帖');
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = `bold 12px ${SERIF_FONT}`;
+    ctx.fillStyle = PALETTE.inkMuted;
+    ctx.fillText(`当前天梯：第 ${this.save.data.pvpStage}/1500 阶 · 择难度与古战场出战`, w / 2, my + 72);
+
+    // 1. 四档难度选择（简单 / 普通 / 困难 / 宗师）
+    const diffTop = my + 90;
+    const diffGap = 6;
+    const diffW = (mw - 32 - diffGap * 3) / 4;
+    const curDiff = this.save.getPvpDifficultyConfig();
+    PVP_DIFFICULTIES.forEach((d, idx) => {
+      const dx = mx + 16 + idx * (diffW + diffGap);
+      const unlocked = this.save.data.realmIndex >= d.unlockRealmIndex;
+      const active = curDiff.id === d.id;
+      drawRoundedRect(ctx, dx, diffTop, diffW, 56, 9);
+      ctx.fillStyle = active ? d.tagColor : unlocked ? '#FAF6EE' : PALETTE.boardSlotLocked;
+      ctx.fill();
+      ctx.strokeStyle = active ? PALETTE.goldBright : PALETTE.boardLine;
+      ctx.lineWidth = active ? 2 : 1;
+      ctx.stroke();
+
+      ctx.font = `bold 12.5px ${SERIF_FONT}`;
+      ctx.fillStyle = active ? '#FAF6EE' : unlocked ? PALETTE.inkChar : PALETTE.inkSubtle;
+      ctx.fillText(unlocked ? d.name : `🔒${d.name}`, dx + diffW / 2, diffTop + 17);
+      ctx.font = `bold 10px sans-serif`;
+      ctx.fillStyle = active ? '#FDE68A' : PALETTE.gold;
+      ctx.fillText(`×${d.cultivationMult}修`, dx + diffW / 2, diffTop + 34);
+      ctx.font = `9px ${SERIF_FONT}`;
+      ctx.fillStyle = active ? 'rgba(255,255,255,0.88)' : PALETTE.inkMuted;
+      ctx.fillText(`限${d.maxRankAdvanceStage}阶`, dx + diffW / 2, diffTop + 47);
+
+      this.registerButton(`pvp_diff_${d.id}`, dx, diffTop, diffW, 56, () => {
+        if (!unlocked) {
+          this.showToast(`突破至【${getRealmStage(d.unlockRealmIndex).badge}】境即可开启【${d.name}】难度！`);
+          return;
+        }
+        this.sound.playClick();
+        this.save.setPvpDifficulty(d.id);
+      });
+    });
+
+    // 2. 六大古战场（2行 × 3列 大按钮，彻底告别 56×26px 蚂蚁按钮！）
+    const arTop = diffTop + 68;
+    const arGap = 8;
+    const arW = (mw - 32 - arGap * 2) / 3;
+    const arH = 58;
+    PVP_ARENAS.forEach((ar, idx) => {
+      const r = Math.floor(idx / 3);
+      const c = idx % 3;
+      const ax = mx + 16 + c * (arW + arGap);
+      const ay = arTop + r * (arH + 8);
+      const unlocked = this.save.data.realmIndex >= ar.unlockRealmIndex;
+      const active = this.save.data.selectedArenaId === ar.id;
+
+      drawRoundedRect(ctx, ax, ay, arW, arH, 9);
+      ctx.fillStyle = active ? ar.accentColor : unlocked ? '#FAF6EE' : PALETTE.boardSlotLocked;
+      ctx.fill();
+      ctx.strokeStyle = active ? PALETTE.goldBright : PALETTE.boardLine;
+      ctx.lineWidth = active ? 2 : 1;
+      ctx.stroke();
+
+      ctx.font = `bold 11.5px ${SERIF_FONT}`;
+      ctx.fillStyle = active ? '#FAF6EE' : unlocked ? PALETTE.inkChar : PALETTE.inkSubtle;
+      ctx.fillText(unlocked ? ar.name.slice(0, 5) : `🔒${ar.name.slice(0, 4)}`, ax + arW / 2, ay + 18, arW - 6);
+      ctx.font = `9.5px ${SERIF_FONT}`;
+      ctx.fillStyle = active ? '#FDE68A' : PALETTE.inkMuted;
+      ctx.fillText(unlocked ? `${ar.lawName} · ×${ar.cultivationMult}修` : `${getRealmStage(ar.unlockRealmIndex).badge}解锁`, ax + arW / 2, ay + 40, arW - 6);
+
+      this.registerButton(`pvp_prep_arena_${ar.id}`, ax, ay, arW, arH, () => {
+        if (!unlocked) {
+          this.showToast(`突破至【${getRealmStage(ar.unlockRealmIndex).badge}】境解锁【${ar.name}】！`);
+          return;
+        }
+        this.sound.playClick();
+        this.save.data.selectedArenaId = ar.id;
+        this.save.persist();
+      });
+    });
+
+    const selectedAr = getPvpArenaConfig(this.save.data.selectedArenaId);
+    ctx.font = `11px ${SERIF_FONT}`;
+    ctx.fillStyle = PALETTE.inkChar;
+    ctx.fillText(
+      `法则：${selectedAr.lawDesc}`,
+      w / 2,
+      arTop + arH * 2 + 24,
+      mw - 28
+    );
+
+    const startY = my + mh - 102;
+    this.drawPlaqueButton(
+      ctx,
+      'primary',
+      mx + 22,
+      startY,
+      mw - 44,
+      48,
+      `登台论道（${curDiff.name} · ×${(curDiff.cultivationMult * selectedAr.cultivationMult).toFixed(1)}修）`,
+      '点击立即开战 · 支持随时暂停归宗'
+    );
+    this.registerButton('pvp_prep_go', mx + 22, startY, mw - 44, 48, () => {
+      this.pvpPrepModalOpen = false;
+      this.sound.playUltimateChord();
+      this.pvpSession.startMatch();
+      this.screen = 'pvp_battle';
+    });
+
+    const closeY = startY + 56;
+    drawRoundedRect(ctx, w / 2 - 58, closeY, 116, 32, 16);
+    ctx.fillStyle = PALETTE.boardSlotBg;
+    ctx.fill();
+    ctx.font = `bold 12px ${SERIF_FONT}`;
+    ctx.fillStyle = PALETTE.inkMuted;
+    ctx.fillText('暂缓出战', w / 2, closeY + 16);
+    this.registerButton('pvp_prep_close', w / 2 - 58, closeY, 116, 32, () => {
+      this.sound.playClick();
+      this.pvpPrepModalOpen = false;
+    });
   }
 
   // ==================== 2. 战斗演武页 ====================
@@ -767,10 +928,11 @@ export class GameAppRenderer {
     const topBarH = topSafeOffset + barContentH;
     const bottomSafe = this.safeArea.bottom;
     const bottomBarH = Math.max(100, Math.round(h * 0.146)) + bottomSafe;
-    const inspectBarH = 26;
-    const furnaceZoneH = Math.max(52, Math.round(h * 0.074));
+    const inspectBarH = 30;
+    const furnaceZoneH = Math.max(50, Math.round(h * 0.07));
 
-    const maxBoardSize = Math.min(w - 28, Math.round(h * 0.39));
+    // v4.2 蓝队地图尺度优化：主线 5×5 棋盘微缩至 h * 0.362，释放 +22~28px 给上方战场，视野更舒展！
+    const maxBoardSize = Math.min(w - 28, Math.round(h * 0.362));
     const boardX = Math.round((w - maxBoardSize) / 2);
     const boardY = h - bottomBarH - maxBoardSize - 4;
     this.boardRect = { x: boardX, y: boardY, w: maxBoardSize, h: maxBoardSize };
@@ -780,13 +942,13 @@ export class GameAppRenderer {
     this.furnaceCenter = { x: w / 2, y: furnaceY, r: Math.round(furnaceZoneH * 0.46) };
 
     const arenaTop = topBarH + 4;
-    const arenaH = Math.max(92, furnaceY - this.furnaceCenter.r - 6 - arenaTop);
+    const arenaH = Math.max(100, furnaceY - this.furnaceCenter.r - 6 - arenaTop);
     this.arenaRect = { x: 12, y: arenaTop, w: w - 24, h: arenaH };
 
     this.renderBattleTopBar(ctx, w, topBarH, topSafeOffset);
     this.renderArenaBattlefield(ctx, w);
     this.renderFurnaceDefenseLine(ctx, w);
-    this.renderInspectedTileBar(ctx, w, inspectBarY, inspectBarH);
+    this.renderSpellOrInspectBar(ctx, w, inspectBarY, inspectBarH);
     this.renderBaguaBoard(ctx, w);
     this.renderBattleBottomDeck(ctx, w, h, bottomBarH - bottomSafe, bottomSafe);
     this.effects.render(ctx, w, h);
@@ -828,6 +990,8 @@ export class GameAppRenderer {
       this.renderReviveModal(ctx, w, h);
     } else if (this.session.pendingRelicChoices) {
       this.renderRelicModal(ctx, w, h);
+    } else if (this.session.pendingEncounterChoices) {
+      this.renderEncounterModal(ctx, w, h);
     } else if (this.session.brushChoices) {
       this.renderBrushModal(ctx, w, h);
     } else if (this.inBattleGuideOpen) {
@@ -1034,6 +1198,28 @@ export class GameAppRenderer {
         if (e.hitFlashTimer > 0) ctx.globalAlpha = 0.68;
         ctx.drawImage(bossImg, ex - drawSz / 2, ey - drawSz / 2, drawSz, drawSz);
         ctx.restore();
+
+        // v4.2 Boss 护体罡气盾（紫色外环）与 2 秒天魔蓄力红条预警
+        if ((e.aegisShield ?? 0) > 0) {
+          ctx.beginPath();
+          ctx.arc(ex, ey, r * 1.26, 0, Math.PI * 2);
+          ctx.strokeStyle = '#7C3AED';
+          ctx.lineWidth = 3;
+          ctx.stroke();
+        }
+        if ((e.chargeTimer ?? 0) > 0) {
+          const pct = 1 - (e.chargeTimer ?? 0) / (e.chargeDuration ?? 2.0);
+          const cw = r * 2.2;
+          drawRoundedRect(ctx, ex - cw / 2, ey - r * 1.48, cw, 6, 3);
+          ctx.fillStyle = 'rgba(31,27,24,0.65)';
+          ctx.fill();
+          drawRoundedRect(ctx, ex - cw / 2, ey - r * 1.48, cw * Math.max(0.05, pct), 6, 3);
+          ctx.fillStyle = '#EF4444';
+          ctx.fill();
+          ctx.font = `bold 9.5px ${SERIF_FONT}`;
+          ctx.fillStyle = '#DC2626';
+          ctx.fillText('⚠️蓄力·点冰/时打断', ex, ey - r * 1.72);
+        }
       } else {
         ctx.beginPath();
         ctx.arc(ex, ey, r, 0, Math.PI * 2);
@@ -1215,6 +1401,140 @@ export class GameAppRenderer {
     ctx.fillText(detail, bx + 10 + headW, barY + barH / 2, bw - headW - 18);
 
     ctx.restore();
+  }
+
+  /**
+   * v4.2 红队小屏优化：棋盘上方 30px 黄金槽位常态渲染【4枚本命仙法玉符】，
+   * 仅当玩家点选字块时显示简明检视浮标（右侧带 ✕ 一键切回仙法栏），零像素挤压战场！
+   */
+  private renderSpellOrInspectBar(
+    ctx: CanvasRenderingContext2D,
+    w: number,
+    barY: number,
+    barH: number
+  ): void {
+    const gap = 6;
+    const totalW = w - 24;
+    const btnW = (totalW - gap * 3) / 4;
+    ctx.save();
+
+    IMMORTAL_SPELLS.forEach((sp, idx) => {
+      const st = this.session.getSpellRuntimeState(sp.id);
+      const bx = 12 + idx * (btnW + gap);
+      drawRoundedRect(ctx, bx, barY, btnW, barH, 8);
+      if (!st.unlocked) {
+        ctx.fillStyle = 'rgba(207, 193, 168, 0.72)';
+        ctx.fill();
+        ctx.strokeStyle = PALETTE.boardLine;
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.font = `bold 9.5px ${SERIF_FONT}`;
+        ctx.fillStyle = PALETTE.inkSubtle;
+        ctx.fillText(`🔒${getRealmStage(sp.unlockRealmIndex).badge}`, bx + btnW / 2, barY + barH / 2);
+        this.registerButton(`cast_spell_${sp.id}`, bx, barY, btnW, barH, () => {
+          this.showToast(
+            this.session.isTalentsFrozen()
+              ? '每日公平同题仅开放前两诀 Lv.1 基础仙法'
+              : `突破至【${getRealmStage(sp.unlockRealmIndex).badge}】境并在【仙途境界-本命仙法】研习解锁！`
+          );
+        });
+        return;
+      }
+
+      ctx.fillStyle = st.ready ? st.evo.color : 'rgba(65, 58, 52, 0.82)';
+      ctx.fill();
+      ctx.strokeStyle = st.ready ? st.evo.accentColor : PALETTE.boardLine;
+      ctx.lineWidth = st.ready ? 1.8 : 1;
+      ctx.stroke();
+
+      // 冷却进度条
+      if (st.cdLeft > 0) {
+        const ratio = Math.min(1, st.cdLeft / st.maxCd);
+        drawRoundedRect(ctx, bx, barY, btnW * ratio, barH, 8);
+        ctx.fillStyle = 'rgba(20, 17, 14, 0.42)';
+        ctx.fill();
+      }
+
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.font = `bold 10.5px ${SERIF_FONT}`;
+      ctx.fillStyle = '#FAF6EE';
+      const label =
+        st.cdLeft > 0
+          ? `${st.evo.shortBadge} ${Math.ceil(st.cdLeft)}s`
+          : `✦${st.evo.shortBadge}`;
+      ctx.fillText(label, bx + btnW / 2, barY + barH / 2, btnW - 6);
+
+      this.registerButton(`cast_spell_${sp.id}`, bx, barY, btnW, barH, () => {
+        if (!this.session.castImmortalSpell(sp.id)) {
+          if (st.cdLeft > 0) {
+            this.showToast(`【${st.evo.name}】调息中，余 ${Math.ceil(st.cdLeft)} 秒`);
+          }
+        } else {
+          this.platform.vibrateShort('medium');
+        }
+      });
+    });
+
+    // 若激活了五行 3/5 同源共鸣，在仙法栏左上角悬浮极简共鸣小徽标
+    if (this.session.elementResonance.actives.length > 0) {
+      const resLabel = this.session.elementResonance.actives.map((a) => a.label).join(' · ');
+      ctx.textAlign = 'left';
+      ctx.font = `bold 9px ${SERIF_FONT}`;
+      ctx.fillStyle = PALETTE.cinnabarDark;
+      ctx.fillText(`共鸣:${resLabel}`, 14, barY - 6, w * 0.55);
+    }
+    ctx.restore();
+  }
+
+  /** v4.2 云游散仙奇遇弹窗（3选1，可跳过） */
+  private renderEncounterModal(ctx: CanvasRenderingContext2D, w: number, h: number): void {
+    const choices = this.session.pendingEncounterChoices;
+    if (!choices) return;
+    this.drawModalBackdrop(ctx, w, h);
+    const mw = w - 34;
+    const mh = 396;
+    const mx = 17;
+    const my = (h - mh) / 2;
+    this.drawScrollPanel(ctx, mx, my, mw, mh, '云游散仙 · 天命奇遇');
+
+    choices.forEach((ch, idx) => {
+      const cy = my + 82 + idx * 90;
+      drawRoundedRect(ctx, mx + 16, cy, mw - 32, 78, 10);
+      ctx.fillStyle = '#FAF6EE';
+      ctx.fill();
+      ctx.strokeStyle = PALETTE.gold;
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.font = `bold 14.5px ${SERIF_FONT}`;
+      ctx.fillStyle = PALETTE.cinnabarDark;
+      ctx.fillText(`${ch.title}  [${ch.tag}]`, mx + 26, cy + 24, mw - 52);
+
+      ctx.font = `11.5px ${SERIF_FONT}`;
+      ctx.fillStyle = PALETTE.inkMuted;
+      this.wrapText(ctx, ch.desc, mx + 26, cy + 48, mw - 52, 16);
+
+      this.registerButton(`enc_${ch.id}`, mx + 16, cy, mw - 32, 78, () => {
+        this.session.chooseEncounter(ch.id);
+      });
+    });
+
+    const skipY = my + mh - 42;
+    drawRoundedRect(ctx, w / 2 - 56, skipY, 112, 30, 15);
+    ctx.fillStyle = PALETTE.boardSlotBg;
+    ctx.fill();
+    ctx.textAlign = 'center';
+    ctx.font = `bold 12px ${SERIF_FONT}`;
+    ctx.fillStyle = PALETTE.inkMuted;
+    ctx.fillText('抱拳辞别', w / 2, skipY + 15);
+    this.registerButton('enc_skip', w / 2 - 56, skipY, 112, 30, () => {
+      this.session.chooseEncounter('skip');
+    });
   }
 
   private renderFurnaceDefenseLine(ctx: CanvasRenderingContext2D, w: number): void {
@@ -1434,14 +1754,22 @@ export class GameAppRenderer {
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         const isNextUnlock = nextUnlockTarget === cell;
-        ctx.font = `bold ${isNextUnlock ? 11 : 13}px ${SERIF_FONT}`;
-        ctx.fillStyle = isNextUnlock ? PALETTE.gold : PALETTE.inkSubtle;
-        ctx.fillText(isNextUnlock ? '40灵解封' : '封', cx + cw / 2, cy + ch / 2);
+        const hasShovel = this.session.shovelCount > 0;
+        const canTapUnlock = hasShovel || isNextUnlock;
+        ctx.font = `bold ${canTapUnlock ? 10.5 : 13}px ${SERIF_FONT}`;
+        ctx.fillStyle = hasShovel ? '#B45309' : isNextUnlock ? PALETTE.gold : PALETTE.inkSubtle;
+        ctx.fillText(
+          hasShovel ? `⛏铲(${this.session.shovelCount})` : isNextUnlock ? '40灵解封' : '封',
+          cx + cw / 2,
+          cy + ch / 2
+        );
 
-        if (isNextUnlock) {
+        if (canTapUnlock) {
           this.registerButton(`unlock_${cell.row}_${cell.col}`, cx, cy, cw, ch, () => {
-            if (!this.session.unlockNextBoardCellBySpirit()) {
-              this.showToast(`灵石不足 ${BALANCE_CONSTANTS.UNLOCK_CELL_COST}（或等待每 5 关免费解封 2 格）`);
+            if (this.session.shovelCount > 0) {
+              this.session.unlockCellWithShovel(cell);
+            } else if (!this.session.unlockNextBoardCellBySpirit()) {
+              this.showToast(`暂无乾坤灵铲且灵石不足 ${BALANCE_CONSTANTS.UNLOCK_CELL_COST}（每2~3波掉灵铲）`);
             }
           });
         }
@@ -1449,17 +1777,33 @@ export class GameAppRenderer {
       }
 
       const isInspected = this.session.inspectedCell === cell && cell.tile !== null;
-      ctx.fillStyle = cell.isFrontRow ? 'rgba(232, 214, 198, 0.92)' : PALETTE.boardSlotBg;
+      ctx.fillStyle = cell.veinBuff
+        ? 'rgba(254, 243, 199, 0.94)'
+        : cell.isFrontRow
+          ? 'rgba(232, 214, 198, 0.92)'
+          : PALETTE.boardSlotBg;
       ctx.fill();
       ctx.strokeStyle = isInspected
         ? PALETTE.goldBright
-        : cell.isFrontRow
-          ? 'rgba(200, 62, 55, 0.28)'
-          : PALETTE.boardLine;
-      ctx.lineWidth = isInspected ? 2.2 : 1.1;
+        : cell.veinBuff
+          ? '#D97706'
+          : cell.isFrontRow
+            ? 'rgba(200, 62, 55, 0.28)'
+            : PALETTE.boardLine;
+      ctx.lineWidth = isInspected || cell.veinBuff ? 2.2 : 1.1;
       ctx.stroke();
 
-      if (cell.isFrontRow && !cell.tile) {
+      if (cell.veinBuff && !cell.tile) {
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.font = `bold 9.5px ${SERIF_FONT}`;
+        ctx.fillStyle = '#B45309';
+        ctx.fillText(
+          cell.veinBuff === 'speed' ? '✦疾风眼' : cell.veinBuff === 'crit' ? '✦破军眼' : '✦灵脉眼',
+          cx + cw / 2,
+          cy + ch / 2
+        );
+      } else if (cell.isFrontRow && !cell.tile) {
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.font = `10px ${SERIF_FONT}`;
@@ -1754,16 +2098,18 @@ export class GameAppRenderer {
       ctx.textBaseline = 'middle';
       ctx.font = `bold 15px ${SERIF_FONT}`;
       ctx.fillStyle = PALETTE.inkChar;
-      ctx.fillText(`${def.name}  Lv.${lv}/${cap}`, textX, cy + cardH * 0.33, maxTextW);
+      ctx.fillText(`${def.name}  Lv.${lv}/${cap}`, textX, cy + 28, maxTextW);
 
       ctx.font = `12px ${SERIF_FONT}`;
-      ctx.fillStyle = lockedByRealm ? PALETTE.cinnabarDark : PALETTE.inkMuted;
+      ctx.fillStyle = lockedByRealm ? '#7C2D12' : '#332C26';
       const unlockStage = getRealmStage(def.unlockRealmIndex);
-      ctx.fillText(
+      this.wrapText(
+        ctx,
         lockedByRealm ? `需突破至【${unlockStage.badge}】境开启` : def.shortDesc,
         textX,
-        cy + cardH * 0.68,
-        maxTextW
+        cy + 54,
+        maxTextW,
+        17
       );
 
       drawRoundedRect(ctx, bx, by, btnW, btnH, 10);
@@ -1887,9 +2233,10 @@ export class GameAppRenderer {
       this.registerButton('btn_do_breakthrough', bx, by, btnW, btnH, () => {
         if (this.save.breakthroughNextRealm()) {
           this.sound.playUltimateChord();
+          this.breakthroughFlashTimer = 1.2;
           const after = getRealmStage(this.save.data.realmIndex);
           this.realmEraTab = after.index >= 10 ? 'immortal' : 'mortal';
-          this.showToast(`渡劫功成！恭贺道友晋升【${after.title}】，道基上限升至 Lv.${after.talentCap}！`, 3.0);
+          this.showToast(`⚡天雷渡劫功成！晋升【${after.title}】，仙法自动蜕变进阶！`, 3.4);
         } else {
           this.sound.playClick();
           this.showToast('尚未满足渡劫所需的最高关卡或修为条件');
@@ -1902,36 +2249,115 @@ export class GameAppRenderer {
       ctx.fillText('已臻鸿蒙万古至高【道祖】之境，万劫不磨！', w / 2, stageCardY + 68);
     }
 
-    // 凡尘十境 vs 仙界八境 切换标签
+    // 凡尘十境 vs 仙界八境 vs 本命仙法(4) 三标签切换
     const tabY = stageCardY + stageCardH + 8;
-    const halfW = (w - 40) / 2;
+    const tabGap = 6;
+    const tabW = (w - 32 - tabGap * 2) / 3;
     const eraTabs: Array<{ id: RealmEraTab; label: string }> = [
-      { id: 'mortal', label: '凡尘十境 (炼气→飞升)' },
-      { id: 'immortal', label: '仙界八境 (真仙→道祖)' }
+      { id: 'mortal', label: '凡尘十境' },
+      { id: 'immortal', label: '仙界八境' },
+      { id: 'spells', label: '✦本命仙法(4)' }
     ];
     eraTabs.forEach((et, idx) => {
-      const tx = 16 + idx * (halfW + 8);
+      const tx = 16 + idx * (tabW + tabGap);
       const active = this.realmEraTab === et.id;
-      drawRoundedRect(ctx, tx, tabY, halfW, 32, 8);
+      drawRoundedRect(ctx, tx, tabY, tabW, 32, 8);
       ctx.fillStyle = active ? PALETTE.cinnabar : PALETTE.boardSlotBg;
       ctx.fill();
       ctx.strokeStyle = PALETTE.boardLine;
       ctx.stroke();
       ctx.textAlign = 'center';
-      ctx.font = `bold 12px ${SERIF_FONT}`;
+      ctx.font = `bold 11.5px ${SERIF_FONT}`;
       ctx.fillStyle = active ? '#FAF6EE' : PALETTE.inkChar;
-      ctx.fillText(et.label, tx + halfW / 2, tabY + 16);
-      this.registerButton(`era_tab_${et.id}`, tx, tabY, halfW, 32, () => {
+      ctx.fillText(et.label, tx + tabW / 2, tabY + 16);
+      this.registerButton(`era_tab_${et.id}`, tx, tabY, tabW, 32, () => {
         this.sound.playClick();
         this.realmEraTab = et.id;
       });
     });
 
+    const listTop = tabY + 40;
+    const availH = h - listTop - 12;
+
+    if (this.realmEraTab === 'spells') {
+      // v4.2 四大本命仙法研习面板（6 阶随境自动进化 + 修为研习 Lv.1~20）
+      const cardGap = 8;
+      const cardH = Math.min(92, Math.floor((availH - cardGap * 3) / 4));
+      const lvCap = this.save.getSpellLevelCap();
+      IMMORTAL_SPELLS.forEach((sp, idx) => {
+        const cy = listTop + idx * (cardH + cardGap);
+        const curLv = this.save.getSpellLevel(sp.id);
+        const evo = resolveSpellEvolution(sp.id, this.save.data.realmIndex);
+        const cost = getSpellUpgradeCost(sp.id, curLv);
+        const realmMet = this.save.data.realmIndex >= sp.unlockRealmIndex;
+        const canAct = realmMet && curLv < lvCap && this.save.data.cultivation >= cost;
+
+        drawRoundedRect(ctx, 16, cy, w - 32, cardH, 10);
+        ctx.fillStyle = curLv > 0 ? '#FAF6EE' : 'rgba(221, 209, 188, 0.72)';
+        ctx.fill();
+        ctx.strokeStyle = curLv > 0 ? evo.color : PALETTE.boardLine;
+        ctx.lineWidth = curLv > 0 ? 1.8 : 1;
+        ctx.stroke();
+
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.font = `bold 13.5px ${SERIF_FONT}`;
+        ctx.fillStyle = evo.color;
+        ctx.fillText(
+          `【${evo.name}】${evo.stage}阶 · ${curLv > 0 ? `Lv.${curLv}/${lvCap}` : '未习得'}`,
+          26,
+          cy + cardH * 0.28,
+          w - 140
+        );
+
+        ctx.font = `10.5px ${SERIF_FONT}`;
+        ctx.fillStyle = PALETTE.inkMuted;
+        ctx.fillText(
+          `${evo.desc} (CD ${getSpellCooldownSec(sp.id, Math.max(1, curLv))}s)`,
+          26,
+          cy + cardH * 0.68,
+          w - 134
+        );
+
+        const bW = 86;
+        const bH = 34;
+        const bX = w - 24 - bW;
+        const bY = cy + (cardH - bH) / 2;
+        drawRoundedRect(ctx, bX, bY, bW, bH, 8);
+        ctx.fillStyle = canAct ? PALETTE.cinnabar : PALETTE.boardSlotLocked;
+        ctx.fill();
+        ctx.textAlign = 'center';
+        ctx.font = `bold 11px ${SERIF_FONT}`;
+        ctx.fillStyle = canAct ? '#FAF6EE' : PALETTE.inkMuted;
+        const btnText = !realmMet
+          ? `${getRealmStage(sp.unlockRealmIndex).badge}解锁`
+          : curLv >= lvCap
+            ? '本境已满'
+            : curLv === 0
+              ? `领悟(${formatCompactNum(cost)})`
+              : `研习(${formatCompactNum(cost)})`;
+        ctx.fillText(btnText, bX + bW / 2, bY + bH / 2, bW - 6);
+
+        this.registerButton(`upgrade_spell_${sp.id}`, bX, bY, bW, bH, () => {
+          const r = this.save.upgradeSpell(sp.id);
+          if (r === 'ok') {
+            this.sound.playUltimateChord();
+            this.showToast(`【${evo.name}】研习突破至 Lv.${this.save.getSpellLevel(sp.id)}！`);
+          } else if (r === 'locked_realm') {
+            this.showToast(`需先突破至【${getRealmStage(sp.unlockRealmIndex).badge}】境！`);
+          } else if (r === 'max_level') {
+            this.showToast('已达当前境界研习上限，突破大境后可继续升重！');
+          } else {
+            this.showToast(`修为不足，需要 ${formatCompactNum(cost)} 修为`);
+          }
+        });
+      });
+      return;
+    }
+
     const list = REALM_STAGES.filter((r) =>
       this.realmEraTab === 'mortal' ? r.index < 10 : r.index >= 10
     );
-    const listTop = tabY + 40;
-    const availH = h - listTop - 12;
     // 双列紧凑排布（凡尘10个=5行×2列；仙界8个=4行×2列），一屏尽览全貌零拥挤！
     const rows = Math.ceil(list.length / 2);
     const cellH = Math.min(58, Math.floor((availH - (rows - 1) * 6) / rows));
@@ -2432,6 +2858,7 @@ export class GameAppRenderer {
       this.registerButton(`tab_${t.id}`, tx, tabY, tabW, 36, () => {
         this.sound.playClick();
         this.codexTab = t.id;
+        this.codexPage = 0;
       });
     });
 
@@ -2441,106 +2868,175 @@ export class GameAppRenderer {
     }
 
     const startY = 116;
-    const availH = h - startY - 10;
+    const bottomSafe = Math.max(12, this.safeArea.bottom + 8);
+    const pagerH = 44;
+    const availH = h - startY - bottomSafe;
+
+    const renderPager = (totalPages: number, pageY: number) => {
+      if (totalPages <= 1) return;
+      const curPage = Math.min(this.codexPage, totalPages - 1);
+      const btnW = 88;
+      const btnH = 34;
+      const prevX = w / 2 - 126;
+      const nextX = w / 2 + 38;
+
+      drawRoundedRect(ctx, prevX, pageY, btnW, btnH, 8);
+      ctx.fillStyle = curPage > 0 ? PALETTE.boardSlotBg : 'rgba(221, 209, 188, 0.55)';
+      ctx.fill();
+      ctx.strokeStyle = PALETTE.boardLine;
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.font = `bold 12.5px ${SERIF_FONT}`;
+      ctx.fillStyle = curPage > 0 ? PALETTE.inkChar : PALETTE.inkSubtle;
+      ctx.fillText('◀ 上一页', prevX + btnW / 2, pageY + btnH / 2);
+      this.registerButton('codex_prev_page', prevX, pageY, btnW, btnH, () => {
+        if (curPage > 0) {
+          this.sound.playClick();
+          this.codexPage = curPage - 1;
+        }
+      });
+
+      ctx.font = `bold 13px ${SERIF_FONT}`;
+      ctx.fillStyle = PALETTE.inkChar;
+      ctx.fillText(`${curPage + 1} / ${totalPages}`, w / 2, pageY + btnH / 2);
+
+      drawRoundedRect(ctx, nextX, pageY, btnW, btnH, 8);
+      ctx.fillStyle = curPage < totalPages - 1 ? PALETTE.cinnabar : 'rgba(221, 209, 188, 0.55)';
+      ctx.fill();
+      ctx.strokeStyle = curPage < totalPages - 1 ? PALETTE.goldBright : PALETTE.boardLine;
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+      ctx.font = `bold 12.5px ${SERIF_FONT}`;
+      ctx.fillStyle = curPage < totalPages - 1 ? '#FAF6EE' : PALETTE.inkSubtle;
+      ctx.fillText('下一页 ▶', nextX + btnW / 2, pageY + btnH / 2);
+      this.registerButton('codex_next_page', nextX, pageY, btnW, btnH, () => {
+        if (curPage < totalPages - 1) {
+          this.sound.playClick();
+          this.codexPage = curPage + 1;
+        }
+      });
+    };
 
     if (this.codexTab === 'fusion') {
-      const cardH = Math.min(74, Math.floor((availH - 7 * 4) / 8));
-      FUSION_CHARS.forEach((fCfg, i) => {
+      const pageSize = 4;
+      const totalPages = Math.ceil(FUSION_CHARS.length / pageSize);
+      const page = Math.min(this.codexPage, totalPages - 1);
+      const slice = FUSION_CHARS.slice(page * pageSize, (page + 1) * pageSize);
+      const listH = availH - pagerH - 6;
+      const cardH = Math.min(118, Math.floor((listH - 3 * 8) / 4));
+
+      slice.forEach((fCfg, i) => {
         const rec = FUSION_RECIPES.find((r) => r.resultKey === fCfg.key)!;
         const aCfg = ALL_CHARS_MAP[rec.a];
         const bCfg = ALL_CHARS_MAP[rec.b];
         const elem = ELEMENT_META[fCfg.element];
         const unlocked = isFusionRecipeUnlocked(fCfg.key, this.save.data.unlockedChars);
-        const cy = startY + i * (cardH + 4);
+        const cy = startY + i * (cardH + 8);
 
-        drawRoundedRect(ctx, 14, cy, w - 28, cardH, 8);
-        ctx.fillStyle = unlocked ? '#FAF6EE' : 'rgba(229, 220, 204, 0.85)';
+        drawRoundedRect(ctx, 14, cy, w - 28, cardH, 10);
+        ctx.fillStyle = unlocked ? '#FAF6EE' : 'rgba(235, 226, 211, 0.92)';
         ctx.fill();
-        ctx.strokeStyle = unlocked ? PALETTE.boardLine : PALETTE.cinnabar;
-        ctx.lineWidth = 1.1;
+        ctx.strokeStyle = unlocked ? PALETTE.gold : PALETTE.boardLine;
+        ctx.lineWidth = 1.4;
         ctx.stroke();
 
-        const iconSz = Math.min(48, cardH - 10);
+        const iconSz = Math.min(64, cardH - 18);
         const surf = this.tileCache.getTileSurface(fCfg.key, unlocked ? 6 : 2, iconSz);
         ctx.drawImage(surf, 20, cy + (cardH - iconSz) / 2, iconSz, iconSz);
 
-        const textX = 26 + iconSz;
+        const textX = 28 + iconSz;
+        const maxTextW = w - textX - 22;
         ctx.textAlign = 'left';
-        ctx.font = `bold 12px ${SERIF_FONT}`;
+        ctx.textBaseline = 'middle';
+        ctx.font = `bold 14.5px ${SERIF_FONT}`;
         ctx.fillStyle = PALETTE.inkChar;
         ctx.fillText(
           `【${aCfg?.hanzi}+${bCfg?.hanzi}】→ ${fCfg.hanzi}·${fCfg.subtitle} [${elem.short}]`,
           textX,
-          cy + cardH * 0.25,
-          w - textX - 20
+          cy + 22,
+          maxTextW
         );
 
         const atkLv2 = getCharPanelAtk(fCfg.key, 2);
         const atkLv9 = formatCompactNum(getCharPanelAtk(fCfg.key, 9));
-        ctx.font = `bold 10.5px sans-serif`;
-        ctx.fillStyle = unlocked ? PALETTE.cinnabar : '#991B1B';
+        ctx.font = `bold 12px ${SERIF_FONT}`;
+        ctx.fillStyle = unlocked ? '#1E3A5F' : '#7C2D12';
         ctx.fillText(
           unlocked
-            ? `✓已领悟 | Lv.2攻${atkLv2} → Lv.9鸿蒙攻${atkLv9} | 暴${Math.round(fCfg.critRate * 100)}%`
-            : `🔒 未解锁：${fCfg.unlockRequirementText ?? ''}`,
+            ? `✓ 已领悟 | Lv.2攻${atkLv2} → Lv.9攻${atkLv9} | 暴击${Math.round(fCfg.critRate * 100)}%`
+            : `未解锁：${fCfg.unlockRequirementText ?? ''}`,
           textX,
-          cy + cardH * 0.54,
-          w - textX - 20
+          cy + 45,
+          maxTextW
         );
 
-        ctx.font = `10px ${SERIF_FONT}`;
-        ctx.fillStyle = PALETTE.inkMuted;
-        ctx.fillText(
+        ctx.font = `12px ${SERIF_FONT}`;
+        ctx.fillStyle = '#332C26';
+        this.wrapText(
+          ctx,
           fCfg.desc.replace(/^【[^】]+】/, ''),
           textX,
-          cy + cardH * 0.81,
-          w - textX - 20
+          cy + 68,
+          maxTextW,
+          17
         );
       });
+      renderPager(totalPages, h - bottomSafe - 36);
     } else if (this.codexTab === 'secret') {
-      const cardH = Math.min(82, Math.floor((availH - 6 * 5) / 7));
-      SECRET_UNLOCK_CHARS.forEach((c, idx) => {
+      const pageSize = 4;
+      const totalPages = Math.ceil(SECRET_UNLOCK_CHARS.length / pageSize);
+      const page = Math.min(this.codexPage, totalPages - 1);
+      const slice = SECRET_UNLOCK_CHARS.slice(page * pageSize, (page + 1) * pageSize);
+      const listH = availH - pagerH - 6;
+      const cardH = Math.min(118, Math.floor((listH - 3 * 8) / 4));
+
+      slice.forEach((c, idx) => {
         const unlocked = this.save.data.unlockedChars.includes(c.key);
-        const cy = startY + idx * (cardH + 5);
-        drawRoundedRect(ctx, 14, cy, w - 28, cardH, 8);
-        ctx.fillStyle = unlocked ? '#FFFDF8' : 'rgba(229, 220, 204, 0.85)';
+        const cy = startY + idx * (cardH + 8);
+        drawRoundedRect(ctx, 14, cy, w - 28, cardH, 10);
+        ctx.fillStyle = unlocked ? '#FFFDF8' : 'rgba(235, 226, 211, 0.92)';
         ctx.fill();
         ctx.strokeStyle = unlocked ? PALETTE.jadeGreen : PALETTE.gold;
-        ctx.lineWidth = 1.2;
+        ctx.lineWidth = 1.4;
         ctx.stroke();
 
-        const iconSz = Math.min(48, cardH - 10);
+        const iconSz = Math.min(64, cardH - 18);
         const surf = this.tileCache.getTileSurface(c.key, unlocked ? 7 : 2, iconSz);
         ctx.drawImage(surf, 20, cy + (cardH - iconSz) / 2, iconSz, iconSz);
 
-        const tx = 26 + iconSz;
+        const tx = 28 + iconSz;
+        const maxTextW = w - tx - 22;
         ctx.textAlign = 'left';
-        ctx.font = `bold 12.5px ${SERIF_FONT}`;
+        ctx.textBaseline = 'middle';
+        ctx.font = `bold 14.5px ${SERIF_FONT}`;
         ctx.fillStyle = PALETTE.inkChar;
         ctx.fillText(
-          `【${c.hanzi}·${c.subtitle}】${c.roleLabel} (Lv.9攻 ${formatCompactNum(getCharPanelAtk(c.key, 9))})`,
+          `【${c.hanzi}·${c.subtitle}】${c.roleLabel}`,
           tx,
-          cy + cardH * 0.25,
-          w - tx - 20
+          cy + 22,
+          maxTextW
         );
 
-        ctx.font = `bold 10.5px ${SERIF_FONT}`;
-        ctx.fillStyle = unlocked ? PALETTE.jadeGreen : PALETTE.cinnabar;
+        ctx.font = `bold 12px ${SERIF_FONT}`;
+        ctx.fillStyle = unlocked ? '#065F46' : '#7C2D12';
         ctx.fillText(
           unlocked
-            ? '✓ 已领悟（可在万宝仙阁自由开关入池）'
-            : `🔒 获取途径：${c.unlockRequirementText ?? ''}`,
+            ? `✓ 已领悟 | Lv.9攻 ${formatCompactNum(getCharPanelAtk(c.key, 9))}`
+            : `获取途径：${c.unlockRequirementText ?? ''}`,
           tx,
-          cy + cardH * 0.53,
-          w - tx - 20
+          cy + 45,
+          maxTextW
         );
 
-        ctx.font = `10px ${SERIF_FONT}`;
-        ctx.fillStyle = PALETTE.inkMuted;
-        ctx.fillText(c.desc, tx, cy + cardH * 0.8, w - tx - 20);
+        ctx.font = `12px ${SERIF_FONT}`;
+        ctx.fillStyle = '#332C26';
+        this.wrapText(ctx, c.desc, tx, cy + 68, maxTextW, 17);
       });
+      renderPager(totalPages, h - bottomSafe - 36);
     } else if (this.codexTab === 'idiom') {
-      const cardH = Math.min(126, Math.floor((availH - 24) / 4));
+      const cardH = Math.min(128, Math.floor((availH - 24) / 4));
       IDIOMS.forEach((idm, idx) => {
         const elem = ELEMENT_META[idm.element];
         const cy = startY + idx * (cardH + 8);
@@ -2553,52 +3049,60 @@ export class GameAppRenderer {
         ctx.stroke();
 
         ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
         ctx.font = `bold 15px ${SERIF_FONT}`;
         ctx.fillStyle = PALETTE.inkChar;
         ctx.fillText(
           `【${idm.name}】 需在场：${idm.requiredHanzi.join(' + ')}`,
-          24,
+          22,
           cy + cardH * 0.22,
-          w - 48
+          w - 44
         );
 
-        ctx.font = `bold 12px sans-serif`;
-        ctx.fillStyle = PALETTE.cinnabar;
+        ctx.font = `bold 12.5px ${SERIF_FONT}`;
+        ctx.fillStyle = '#7C2D12';
         ctx.fillText(
-          `威力：${idm.atkScalePercent}%全队总攻 + ${idm.flatBaseDmg}×关卡固伤 | 冷却 ${idm.cooldownSec}s | 必中+35%穿甲`,
-          24,
+          `威力：${idm.atkScalePercent}%全队总攻 + ${idm.flatBaseDmg}×关卡 | 冷却 ${idm.cooldownSec}s`,
+          22,
           cy + cardH * 0.48,
-          w - 48
+          w - 44
         );
 
-        ctx.font = `bold 11px ${SERIF_FONT}`;
+        ctx.font = `bold 12px ${SERIF_FONT}`;
         ctx.fillStyle = elem.color;
-        ctx.fillText(idm.counterTip, 24, cy + cardH * 0.7, w - 48);
+        ctx.fillText(idm.counterTip, 22, cy + cardH * 0.7, w - 44);
 
-        ctx.font = `11px ${SERIF_FONT}`;
-        ctx.fillStyle = PALETTE.inkMuted;
-        ctx.fillText(idm.desc, 24, cy + cardH * 0.88, w - 48);
+        ctx.font = `12px ${SERIF_FONT}`;
+        ctx.fillStyle = '#332C26';
+        ctx.fillText(idm.desc, 22, cy + cardH * 0.88, w - 44);
       });
     } else if (this.codexTab === 'basic') {
-      const cardH = Math.min(72, Math.floor((availH - 42) / 8));
-      BASIC_CHARS.forEach((c, idx) => {
-        const elem = ELEMENT_META[c.element];
-        const cy = startY + idx * (cardH + 5);
+      const pageSize = 4;
+      const totalPages = Math.ceil(BASIC_CHARS.length / pageSize);
+      const page = Math.min(this.codexPage, totalPages - 1);
+      const slice = BASIC_CHARS.slice(page * pageSize, (page + 1) * pageSize);
+      const listH = availH - pagerH - 6;
+      const cardH = Math.min(118, Math.floor((listH - 3 * 8) / 4));
 
-        drawRoundedRect(ctx, 14, cy, w - 28, cardH, 8);
+      slice.forEach((c, idx) => {
+        const cy = startY + idx * (cardH + 8);
+
+        drawRoundedRect(ctx, 14, cy, w - 28, cardH, 10);
         ctx.fillStyle = '#FAF6EE';
         ctx.fill();
         ctx.strokeStyle = PALETTE.boardLine;
-        ctx.lineWidth = 1;
+        ctx.lineWidth = 1.2;
         ctx.stroke();
 
-        const iconSz = Math.min(46, cardH - 8);
+        const iconSz = Math.min(64, cardH - 18);
         const surf = this.tileCache.getTileSurface(c.key, 1, iconSz);
         ctx.drawImage(surf, 20, cy + (cardH - iconSz) / 2, iconSz, iconSz);
 
-        const tx = 26 + iconSz;
+        const tx = 28 + iconSz;
+        const maxTextW = w - tx - 22;
         ctx.textAlign = 'left';
-        ctx.font = `bold 13px ${SERIF_FONT}`;
+        ctx.textBaseline = 'middle';
+        ctx.font = `bold 14.5px ${SERIF_FONT}`;
         ctx.fillStyle = PALETTE.inkChar;
         const atk1 = getCharPanelAtk(c.key, 1);
         const atk9 = formatCompactNum(getCharPanelAtk(c.key, 9));
@@ -2607,16 +3111,20 @@ export class GameAppRenderer {
             ? '十字4格友军：攻速+35% · 伤害+25% · 暴击+8%'
             : c.key === 'ju'
               ? 'Lv.1→9每3秒产灵：4 → 10 → … → 300 → 2800'
-              : `Lv.1攻 ${atk1} → Lv.9鸿蒙攻 ${atk9} | 暴 ${Math.round(c.critRate * 100)}% | 穿甲 ${Math.round(c.armorPen * 100)}%`;
+              : `Lv.1攻 ${atk1} → Lv.9攻 ${atk9} | 暴击 ${Math.round(c.critRate * 100)}% | 穿甲 ${Math.round(c.armorPen * 100)}%`;
 
-        ctx.fillText(`【${c.hanzi}】${c.roleLabel}`, tx, cy + cardH * 0.3, w - tx - 18);
-        ctx.font = `bold 11px sans-serif`;
-        ctx.fillStyle = elem.color;
-        ctx.fillText(statLine, tx, cy + cardH * 0.68, w - tx - 18);
+        ctx.fillText(`【${c.hanzi}】${c.roleLabel}`, tx, cy + 22, maxTextW);
+        ctx.font = `bold 12px ${SERIF_FONT}`;
+        ctx.fillStyle = '#1E3A5F';
+        ctx.fillText(statLine, tx, cy + 45, maxTextW);
+
+        ctx.font = `12px ${SERIF_FONT}`;
+        ctx.fillStyle = '#332C26';
+        this.wrapText(ctx, c.desc, tx, cy + 68, maxTextW, 17);
       });
+      renderPager(totalPages, h - bottomSafe - 36);
     } else {
-      // 五灵相克横幅（紧凑 66px 高，为下方 1~1500 关 9 尊纪元大 Boss 留出充裕空间）
-      drawRoundedRect(ctx, 14, startY, w - 28, 66, 9);
+      drawRoundedRect(ctx, 14, startY, w - 28, 68, 9);
       ctx.fillStyle = '#FAF6EE';
       ctx.fill();
       ctx.strokeStyle = PALETTE.gold;
@@ -2624,54 +3132,64 @@ export class GameAppRenderer {
       ctx.stroke();
 
       ctx.textAlign = 'center';
-      ctx.font = `bold 12.5px ${SERIF_FONT}`;
-      ctx.fillStyle = PALETTE.cinnabar;
-      ctx.fillText('【五灵相克法则】克制伤害 +50%+破甲 · 被克伤害 -25%', w / 2, startY + 18, w - 40);
+      ctx.textBaseline = 'middle';
+      ctx.font = `bold 13.5px ${SERIF_FONT}`;
+      ctx.fillStyle = '#7C2D12';
+      ctx.fillText('【五灵相克法则】克制伤害 +50%+破甲 · 被克伤害 -25%', w / 2, startY + 21, w - 36);
 
-      ctx.font = `bold 12px ${SERIF_FONT}`;
+      ctx.font = `bold 12.5px ${SERIF_FONT}`;
       ctx.fillStyle = PALETTE.inkChar;
       ctx.fillText(
         '【金】克【风】→【风】克【雷】→【雷】克【冰】→【冰】克【火】→【火】克【金】',
         w / 2,
-        startY + 44,
-        w - 36
+        startY + 46,
+        w - 32
       );
 
-      const bStartY = startY + 72;
-      const bGap = 4;
-      const bCardH = Math.min(54, Math.floor((availH - 76 - bGap * (CODEX_BOSS_ROSTER.length - 1)) / CODEX_BOSS_ROSTER.length));
-      CODEX_BOSS_ROSTER.forEach((b, idx) => {
-        const by = bStartY + idx * (bCardH + bGap);
+      const pageSize = 4;
+      const totalPages = Math.ceil(CODEX_BOSS_ROSTER.length / pageSize);
+      const page = Math.min(this.codexPage, totalPages - 1);
+      const slice = CODEX_BOSS_ROSTER.slice(page * pageSize, (page + 1) * pageSize);
+
+      const bStartY = startY + 76;
+      const listH = availH - 76 - pagerH - 6;
+      const bCardH = Math.min(98, Math.floor((listH - 3 * 7) / 4));
+      slice.forEach((b, localIdx) => {
+        const idx = page * pageSize + localIdx;
+        const by = bStartY + localIdx * (bCardH + 7);
         const elem = ELEMENT_META[b.element];
         const isMajor = idx >= 4;
-        drawRoundedRect(ctx, 14, by, w - 28, bCardH, 8);
-        ctx.fillStyle = idx >= 6 ? '#FDF4FF' : isMajor ? '#FFF5F2' : '#FAF6EE';
+        drawRoundedRect(ctx, 14, by, w - 28, bCardH, 9);
+        ctx.fillStyle = idx >= 6 ? '#FDF4FF' : isMajor ? '#FFF7ED' : '#FAF6EE';
         ctx.fill();
-        ctx.strokeStyle = idx >= 6 ? '#9333EA' : isMajor ? PALETTE.cinnabar : PALETTE.boardLine;
-        ctx.lineWidth = isMajor ? 1.4 : 1;
+        ctx.strokeStyle = idx >= 6 ? '#9333EA' : isMajor ? PALETTE.gold : PALETTE.boardLine;
+        ctx.lineWidth = isMajor ? 1.5 : 1.1;
         ctx.stroke();
 
         const bImg = this.assets.get(b.spriteKey);
-        const bSz = Math.min(40, bCardH - 6);
+        const bSz = Math.min(56, bCardH - 14);
         if (bImg && bImg.width) {
           ctx.drawImage(bImg, 20, by + (bCardH - bSz) / 2, bSz, bSz);
         }
 
-        const tx = 26 + bSz;
+        const tx = 28 + bSz;
+        const maxTextW = w - tx - 20;
         ctx.textAlign = 'left';
-        ctx.font = `bold 11.5px ${SERIF_FONT}`;
-        ctx.fillStyle = idx >= 6 ? '#6B21A8' : isMajor ? PALETTE.cinnabarDark : PALETTE.inkChar;
+        ctx.textBaseline = 'middle';
+        ctx.font = `bold 14px ${SERIF_FONT}`;
+        ctx.fillStyle = idx >= 6 ? '#581C87' : PALETTE.inkChar;
         ctx.fillText(
           `【${b.stageBadge}】${b.name} [${elem.short}属]`,
           tx,
-          by + bCardH * 0.34,
-          w - tx - 18
+          by + 24,
+          maxTextW
         );
 
-        ctx.font = `10px ${SERIF_FONT}`;
-        ctx.fillStyle = PALETTE.inkMuted;
-        ctx.fillText(b.desc, tx, by + bCardH * 0.72, w - tx - 18);
+        ctx.font = `12px ${SERIF_FONT}`;
+        ctx.fillStyle = '#332C26';
+        this.wrapText(ctx, b.desc, tx, by + 50, maxTextW, 17);
       });
+      renderPager(totalPages, h - bottomSafe - 36);
     }
 
     ctx.restore();

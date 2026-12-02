@@ -64,11 +64,11 @@ export class WechatAdapter implements IPlatformAdapter {
       });
       wx.onShareAppMessage?.(() => ({
         title: '一字成阵，万剑归宗！看看你能护住丹炉几重天劫？',
-        imageUrl: 'assets/share_card.webp'
+        imageUrl: 'assets/share_card.jpg'
       }));
       wx.onShareTimeline?.(() => ({
         title: '汉字修仙 · 宋代水墨合成塔防',
-        imageUrl: 'assets/share_card.webp'
+        imageUrl: 'assets/share_card.jpg'
       }));
     } catch {
       // ignore

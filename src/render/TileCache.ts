@@ -38,10 +38,13 @@ export class TileCache {
   }
 
   getTileSurface(charKey: string, tier: number, pixelSize: number): any {
-    // 按 4px 量化尺寸，避免拖拽缩放/屏幕微差产生海量碎片离屏画布
-    const sz = Math.max(36, Math.round(pixelSize / 4) * 4);
+    const isMini = pixelSize < 34;
+    // 按 4px 量化逻辑尺寸，并采用 2.5 倍超采样离屏绘制，根治 Retina 屏与微信重压缩下的字块模糊
+    const sz = isMini ? 28 : Math.max(36, Math.round(pixelSize / 4) * 4);
+    const tileDpr = 2.5;
+    const physSz = Math.round(sz * tileDpr);
     const clampedTier = Math.max(1, Math.min(9, tier));
-    const cacheKey = `v4_${charKey}_${clampedTier}_${sz}`;
+    const cacheKey = `v5_${charKey}_${clampedTier}_${sz}_${isMini ? 'm' : 'f'}`;
     const hit = this.cache.get(cacheKey);
     if (hit) {
       // LRU 刷新访问顺序
@@ -50,17 +53,37 @@ export class TileCache {
       return hit;
     }
 
-    const { canvas, ctx } = this.platform.createOffscreenSurface(sz, sz);
+    const { canvas, ctx } = this.platform.createOffscreenSurface(physSz, physSz);
     const cfg = ALL_CHARS_MAP[charKey];
     const style = TIER_STYLES[clampedTier] ?? TIER_STYLES[1];
     const elemMeta = ELEMENT_META[cfg?.element ?? 'support'];
+
+    ctx.save();
+    ctx.scale(tileDpr, tileDpr);
+
+    // 极小预览槽位（如 1v1 敌方顶栏缩略格）仅绘制醒目大字与五行色框，不画 4px 微缩数字防止糊字
+    if (isMini) {
+      drawRoundedRect(ctx, 1.5, 1.5, sz - 3, sz - 3, 5);
+      ctx.fillStyle = style.jadeTop;
+      ctx.fill();
+      ctx.lineWidth = 1.6;
+      ctx.strokeStyle = elemMeta.color;
+      ctx.stroke();
+
+      ctx.font = `bold ${Math.round(sz * 0.58)}px ${BRUSH_FONT}`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = style.textColor;
+      ctx.fillText(cfg?.hanzi ?? '道', sz / 2, sz / 2 + 1);
+      ctx.restore();
+      this.storeCache(cacheKey, canvas);
+      return canvas;
+    }
 
     const pad = Math.max(2, Math.round(sz * 0.04));
     const cardW = sz - pad * 2;
     const cardH = sz - pad * 2 - Math.round(sz * 0.045);
     const radius = Math.round(sz * 0.17);
-
-    ctx.save();
 
     // 1. 底部立体玉牌厚度底座
     drawRoundedRect(ctx, pad, pad + Math.round(sz * 0.05), cardW, cardH, radius);
@@ -100,11 +123,11 @@ export class TileCache {
       ctx.stroke();
     }
 
-    // 4. 左上角高对比等级胶囊标：`Lv.1` ~ `Lv.9`
-    const lvW = Math.max(24, Math.round(sz * 0.41));
-    const lvH = Math.max(12, Math.round(sz * 0.19));
+    // 4. 左上角高对比等级胶囊标：`Lv.1` ~ `Lv.9`（严格按比例缩放，防止 44px 小格遮挡主汉字）
+    const lvW = Math.round(sz * 0.38);
+    const lvH = Math.round(sz * 0.165);
     const lvX = pad + Math.round(sz * 0.045);
-    const lvY = pad + Math.round(sz * 0.045);
+    const lvY = pad + Math.round(sz * 0.042);
     drawRoundedRect(ctx, lvX, lvY, lvW, lvH, Math.round(lvH * 0.42));
     ctx.fillStyle =
       clampedTier >= 7
@@ -113,33 +136,33 @@ export class TileCache {
           ? PALETTE.cinnabar
           : clampedTier >= 3
             ? '#1F2937'
-            : 'rgba(31, 27, 24, 0.82)';
+            : 'rgba(31, 27, 24, 0.85)';
     ctx.fill();
 
     ctx.fillStyle = clampedTier >= 4 ? '#FDE68A' : '#FAF6EE';
-    ctx.font = `bold ${Math.max(8, Math.round(lvH * 0.72))}px sans-serif`;
+    ctx.font = `bold ${Math.max(7, Math.round(lvH * 0.74))}px sans-serif`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(`Lv.${clampedTier}`, lvX + lvW / 2, lvY + lvH / 2 + 0.5);
 
     // 5. 右上角五灵属性色印
-    const sealSz = Math.max(12, Math.round(sz * 0.2));
+    const sealSz = Math.round(sz * 0.18);
     const sealX = pad + cardW - sealSz - Math.round(sz * 0.045);
     const sealY = lvY;
-    drawRoundedRect(ctx, sealX, sealY, sealSz, sealSz, 4);
+    drawRoundedRect(ctx, sealX, sealY, sealSz, sealSz, 3.5);
     ctx.fillStyle = elemMeta.color;
     ctx.fill();
 
     ctx.fillStyle = '#FFFFFF';
-    ctx.font = `bold ${Math.max(8, Math.round(sealSz * 0.7))}px ${SERIF_FONT}`;
+    ctx.font = `bold ${Math.max(7, Math.round(sealSz * 0.72))}px ${SERIF_FONT}`;
     ctx.fillText(elemMeta.short, sealX + sealSz / 2, sealY + sealSz / 2 + 0.5);
 
-    // 6. 居中毛笔书法大字
-    const mainFontPx = Math.round(sz * 0.42);
+    // 6. 居中毛笔书法大字（与顶部等级标、底部数值留足呼吸净空）
+    const mainFontPx = Math.round(sz * 0.37);
     ctx.font = `${mainFontPx}px ${BRUSH_FONT}`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    const centerY = pad + cardH * 0.48;
+    const centerY = pad + cardH * 0.51;
 
     ctx.lineWidth = Math.max(2, sz * 0.032);
     ctx.strokeStyle = 'rgba(255, 252, 245, 0.86)';
@@ -169,7 +192,7 @@ export class TileCache {
       bottomLabel = `攻${formatCompactNum(panelAtk)}`;
     }
 
-    ctx.fillStyle = cfg?.kind === 'fusion' ? PALETTE.cinnabarDark : '#3B332B';
+    ctx.fillStyle = '#1F1B18';
     ctx.fillText(bottomLabel, sz / 2, pad + cardH * 0.78, cardW - 6);
 
     // 最底部星级圆豆（Lv.1~6 显示 1~6 圆星，Lv.7~9 显示圣冠双排/璀璨菱星）
@@ -186,12 +209,17 @@ export class TileCache {
         ctx.fill();
       }
     } else {
-      ctx.font = `bold ${Math.max(7, Math.round(sz * 0.115))}px ${SERIF_FONT}`;
-      ctx.fillStyle = clampedTier === 9 ? '#991B1B' : clampedTier === 8 ? '#6B21A8' : '#047857';
+      ctx.font = `bold ${Math.max(7.5, Math.round(sz * 0.12))}px ${SERIF_FONT}`;
+      ctx.fillStyle = clampedTier === 9 ? '#7F1D1D' : clampedTier === 8 ? '#581C87' : '#065F46';
       ctx.fillText(`★${style.name}★`, sz / 2, dotY);
     }
 
     ctx.restore();
+    this.storeCache(cacheKey, canvas);
+    return canvas;
+  }
+
+  private storeCache(cacheKey: string, canvas: any): void {
     if (this.cache.size >= TileCache.MAX_CACHE_ENTRIES) {
       const oldestKey = this.cache.keys().next().value;
       if (oldestKey !== undefined) {
@@ -199,6 +227,5 @@ export class TileCache {
       }
     }
     this.cache.set(cacheKey, canvas);
-    return canvas;
   }
 }
