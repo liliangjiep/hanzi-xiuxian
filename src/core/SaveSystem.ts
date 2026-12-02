@@ -141,11 +141,21 @@ const DEFAULT_SAVE: PlayerSaveData = {
   unlockedIdioms: [],
   totalRuns: 0,
   totalShares: 0,
-  muted: false
+  muted: false,
+  saveRevision: 0,
+  updatedAt: 0
 };
 
 export class SaveSystem {
   public data: PlayerSaveData;
+  /** 启动时本地是否已有存档（若无本地存档，说明新装或清理了微信缓存，云端存档无条件优先恢复） */
+  private hadLocalSaveOnBoot = false;
+  /** 首次云端拉取完成前暂缓上云覆盖，防止空白新档覆盖老玩家云端高阶仙籍 */
+  private initialCloudResolved = false;
+  private pendingCloudPush = false;
+  private cloudSyncTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastCloudPushTs = 0;
+  private cloudPushing = false;
 
   constructor(private readonly platform: IPlatformAdapter) {
     this.data = this.load();
@@ -153,44 +163,272 @@ export class SaveSystem {
     this.checkAndGrantMilestoneUnlocks();
   }
 
+  private normalizeSaveObject(parsed: any): PlayerSaveData {
+    return {
+      ...cloneObj(DEFAULT_SAVE),
+      ...parsed,
+      taihuangStage: Math.max(
+        1,
+        parsed?.taihuangStage ?? (parsed?.bestTaihuangWave ? parsed.bestTaihuangWave + 1 : 1)
+      ),
+      shopItems: {
+        ...DEFAULT_SAVE.shopItems,
+        ...(parsed?.shopItems ?? {})
+      },
+      talents: {
+        ...DEFAULT_TALENTS,
+        ...(parsed?.talents ?? {})
+      },
+      bountyProgress: {
+        ...DEFAULT_BOUNTY_PROGRESS,
+        ...(parsed?.bountyProgress ?? {})
+      },
+      disabledSecretChars: Array.isArray(parsed?.disabledSecretChars)
+        ? parsed.disabledSecretChars
+        : [],
+      unlockedIdioms: Array.isArray(parsed?.unlockedIdioms) ? parsed.unlockedIdioms : [],
+      unlockedChars: Array.from(
+        new Set([
+          ...DEFAULT_SAVE.unlockedChars,
+          ...(Array.isArray(parsed?.unlockedChars) ? parsed.unlockedChars : [])
+        ])
+      ),
+      saveRevision: Number(parsed?.saveRevision ?? 0),
+      updatedAt: Number(parsed?.updatedAt ?? 0)
+    };
+  }
+
   private load(): PlayerSaveData {
     const raw = this.platform.getStorage(SAVE_KEY);
-    if (!raw) return cloneObj(DEFAULT_SAVE);
+    if (!raw) {
+      this.hadLocalSaveOnBoot = false;
+      return cloneObj(DEFAULT_SAVE);
+    }
     try {
       const parsed = JSON.parse(raw);
-      return {
-        ...cloneObj(DEFAULT_SAVE),
-        ...parsed,
-        taihuangStage: Math.max(1, parsed.taihuangStage ?? (parsed.bestTaihuangWave ? parsed.bestTaihuangWave + 1 : 1)),
-        shopItems: {
-          ...DEFAULT_SAVE.shopItems,
-          ...(parsed.shopItems ?? {})
-        },
-        talents: {
-          ...DEFAULT_TALENTS,
-          ...(parsed.talents ?? {})
-        },
-        bountyProgress: {
-          ...DEFAULT_BOUNTY_PROGRESS,
-          ...(parsed.bountyProgress ?? {})
-        },
-        disabledSecretChars: Array.isArray(parsed.disabledSecretChars)
-          ? parsed.disabledSecretChars
-          : [],
-        unlockedChars: Array.from(
-          new Set([
-            ...DEFAULT_SAVE.unlockedChars,
-            ...(Array.isArray(parsed.unlockedChars) ? parsed.unlockedChars : [])
-          ])
-        )
-      };
+      this.hadLocalSaveOnBoot = true;
+      return this.normalizeSaveObject(parsed);
     } catch {
+      this.hadLocalSaveOnBoot = false;
       return cloneObj(DEFAULT_SAVE);
     }
   }
 
-  persist(): void {
+  persist(flushCloudNow = false): void {
+    this.pruneDailyBestMap();
+    this.data.saveRevision = (this.data.saveRevision ?? 0) + 1;
+    this.data.updatedAt = Date.now();
     this.platform.setStorage(SAVE_KEY, JSON.stringify(this.data));
+    this.scheduleCloudPush(flushCloudNow);
+  }
+
+  /** 仅保留最近 14 天的每日最佳记录，保证云端单文档体积恒定 < 2KB */
+  private pruneDailyBestMap(): void {
+    const keys = Object.keys(this.data.dailyBestMap ?? {});
+    if (keys.length <= 14) return;
+    keys.sort();
+    const dropCount = keys.length - 14;
+    for (let i = 0; i < dropCount; i++) {
+      delete this.data.dailyBestMap[keys[i]];
+    }
+  }
+
+  /** 计算存档综合养成权重，用于清缓存或跨设备同步时识别高进度仙籍 */
+  private computeProgressWeight(s: PlayerSaveData): number {
+    const talentSum = Object.values(s.talents ?? {}).reduce((a, b) => a + (Number(b) || 0), 0);
+    const maxWave = Math.max(
+      s.bestWave ?? 0,
+      s.bestEndlessWave ?? 0,
+      s.bestTaihuangWave ?? 0,
+      (s.pvpStage ?? 1) - 1
+    );
+    return (
+      (s.realmIndex ?? 0) * 1_000_000 +
+      talentSum * 5_000 +
+      (s.unlockedChars?.length ?? 0) * 800 +
+      maxWave * 150 +
+      (s.totalRuns ?? 0) * 100
+    );
+  }
+
+  /** 合并本地与云端存档：永久记录取并集/最大值，消耗型资产以最新/更高进度端为准 */
+  private mergeWithCloud(local: PlayerSaveData, cloud: PlayerSaveData): {
+    merged: PlayerSaveData;
+    restoredFromCloud: boolean;
+  } {
+    const localWeight = this.computeProgressWeight(local);
+    const cloudWeight = this.computeProgressWeight(cloud);
+    const preferCloudBase =
+      !this.hadLocalSaveOnBoot ||
+      cloudWeight > localWeight ||
+      (cloudWeight === localWeight &&
+        ((cloud.saveRevision ?? 0) > (local.saveRevision ?? 0) ||
+          ((cloud.saveRevision ?? 0) === (local.saveRevision ?? 0) &&
+            (cloud.updatedAt ?? 0) > (local.updatedAt ?? 0))));
+
+    const base = preferCloudBase ? cloneObj(cloud) : cloneObj(local);
+    const other = preferCloudBase ? local : cloud;
+
+    const mergedTalents = { ...DEFAULT_TALENTS };
+    for (const k of Object.keys(DEFAULT_TALENTS) as TalentId[]) {
+      mergedTalents[k] = Math.max(base.talents?.[k] ?? 0, other.talents?.[k] ?? 0);
+    }
+
+    const mergedDailyMap: Record<string, number> = { ...(other.dailyBestMap ?? {}) };
+    for (const [k, v] of Object.entries(base.dailyBestMap ?? {})) {
+      mergedDailyMap[k] = Math.max(mergedDailyMap[k] ?? 0, Number(v) || 0);
+    }
+
+    const merged: PlayerSaveData = {
+      ...base,
+      realmIndex: Math.max(base.realmIndex, other.realmIndex),
+      bestWave: Math.max(base.bestWave, other.bestWave),
+      bestEndlessWave: Math.max(base.bestEndlessWave, other.bestEndlessWave),
+      bestTaihuangWave: Math.max(base.bestTaihuangWave, other.bestTaihuangWave),
+      pvpStage: Math.max(base.pvpStage, other.pvpStage),
+      taihuangStage: Math.max(base.taihuangStage, other.taihuangStage),
+      signTotalDays: Math.max(base.signTotalDays, other.signTotalDays),
+      totalRuns: Math.max(base.totalRuns, other.totalRuns),
+      totalShares: Math.max(base.totalShares, other.totalShares),
+      tutorialCompleted: Boolean(base.tutorialCompleted || other.tutorialCompleted),
+      talents: mergedTalents,
+      dailyBestMap: mergedDailyMap,
+      unlockedChars: Array.from(
+        new Set([...(base.unlockedChars ?? []), ...(other.unlockedChars ?? [])])
+      ),
+      unlockedIdioms: Array.from(
+        new Set([...(base.unlockedIdioms ?? []), ...(other.unlockedIdioms ?? [])])
+      ),
+      saveRevision: Math.max(local.saveRevision ?? 0, cloud.saveRevision ?? 0),
+      updatedAt: Math.max(local.updatedAt ?? 0, cloud.updatedAt ?? 0, Date.now())
+    };
+
+    const restoredFromCloud =
+      preferCloudBase &&
+      (cloud.realmIndex > local.realmIndex ||
+        cloudWeight > localWeight ||
+        (!this.hadLocalSaveOnBoot && (cloud.cultivation > 0 || cloud.totalRuns > 0)));
+
+    return { merged, restoredFromCloud };
+  }
+
+  /**
+   * 启动后异步拉取微信云开发存档并自动合并恢复（不阻塞首屏秒开）
+   */
+  async syncFromCloudOnBoot(
+    onRestored?: (summaryText: string, muted: boolean) => void
+  ): Promise<void> {
+    if (!FEATURE_FLAGS.enableCloudSync || !this.platform.loadCloudSave) {
+      this.initialCloudResolved = true;
+      return;
+    }
+
+    try {
+      const cloudEnv = await this.platform.loadCloudSave();
+      if (cloudEnv && cloudEnv.saveData) {
+        const cloudData = this.normalizeSaveObject({
+          ...cloudEnv.saveData,
+          saveRevision: cloudEnv.saveData.saveRevision ?? cloudEnv.saveRevision,
+          updatedAt: cloudEnv.saveData.updatedAt ?? cloudEnv.updatedAt
+        });
+        const { merged, restoredFromCloud } = this.mergeWithCloud(this.data, cloudData);
+        this.data = merged;
+        this.ensureDailyCyclesFresh();
+        this.checkAndGrantMilestoneUnlocks();
+        // 若清缓存重进前云端今日尚未领登录修为，合并后补发今日入山修为
+        this.claimDailyLoginBonusIfEligible();
+        this.hadLocalSaveOnBoot = true;
+        this.platform.setStorage(SAVE_KEY, JSON.stringify(this.data));
+
+        if (restoredFromCloud && onRestored) {
+          const realm = getRealmStage(this.data.realmIndex);
+          const wave = this.getHighestWaveOverall();
+          onRestored(
+            `☁️ 云端仙籍已自动找回：${realm.title}${wave > 0 ? ` · 最高第 ${wave} 关` : ''}`,
+            this.data.muted
+          );
+        }
+        this.initialCloudResolved = true;
+        if (this.pendingCloudPush) {
+          this.scheduleCloudPush(false);
+        }
+      } else {
+        // 云端尚无此微信号的存档：首次将本地仙籍建档备份至云数据库
+        this.initialCloudResolved = true;
+        await this.flushCloudSync();
+      }
+    } catch {
+      this.initialCloudResolved = true;
+    }
+  }
+
+  private buildCloudEnvelope(): CloudSaveEnvelope {
+    const today = SeededRng.getTodayKey();
+    return {
+      saveData: cloneObj(this.data),
+      saveRevision: this.data.saveRevision ?? 1,
+      updatedAt: this.data.updatedAt || Date.now(),
+      summary: {
+        bestWaveOverall: this.getHighestWaveOverall(),
+        realmIndex: this.data.realmIndex,
+        cultivation: this.data.cultivation,
+        dailyWave: this.data.dailyBestMap[today] ?? 0,
+        dailyDateKey: today
+      }
+    };
+  }
+
+  private scheduleCloudPush(immediate: boolean): void {
+    if (!FEATURE_FLAGS.enableCloudSync || !this.platform.saveCloudSave) return;
+    this.pendingCloudPush = true;
+    if (!this.initialCloudResolved) return;
+
+    if (immediate) {
+      void this.flushCloudSync();
+      return;
+    }
+
+    if (this.cloudSyncTimer) {
+      clearTimeout(this.cloudSyncTimer);
+    }
+    const elapsed = Date.now() - this.lastCloudPushTs;
+    const waitMs = Math.max(
+      CLOUD_CONFIG.syncDebounceMs,
+      CLOUD_CONFIG.minSyncIntervalMs - elapsed
+    );
+    this.cloudSyncTimer = setTimeout(() => {
+      this.cloudSyncTimer = null;
+      void this.flushCloudSync();
+    }, waitMs);
+  }
+
+  /** 立即将最新存档推送到微信云开发数据库（结算、渡劫、切入后台时调用） */
+  async flushCloudSync(): Promise<boolean> {
+    if (!FEATURE_FLAGS.enableCloudSync || !this.platform.saveCloudSave) return false;
+    if (!this.initialCloudResolved || this.cloudPushing) return false;
+    if (this.cloudSyncTimer) {
+      clearTimeout(this.cloudSyncTimer);
+      this.cloudSyncTimer = null;
+    }
+    this.cloudPushing = true;
+    this.pendingCloudPush = false;
+    try {
+      const ok = await this.platform.saveCloudSave(this.buildCloudEnvelope());
+      if (ok) {
+        this.lastCloudPushTs = Date.now();
+      } else {
+        this.pendingCloudPush = true;
+      }
+      return ok;
+    } catch {
+      this.pendingCloudPush = true;
+      return false;
+    } finally {
+      this.cloudPushing = false;
+      if (this.pendingCloudPush && Date.now() - this.lastCloudPushTs >= CLOUD_CONFIG.minSyncIntervalMs) {
+        this.scheduleCloudPush(false);
+      }
+    }
   }
 
   /** 跨天自动重置每日宗门悬赏令与一期免费福利次数 */

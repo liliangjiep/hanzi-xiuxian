@@ -1,4 +1,5 @@
 import { SeededRng } from '../core/rng';
+import { CloudRankPeer } from '../platform/IPlatformAdapter';
 import { getRealmStage } from './talents';
 
 export type LeaderboardTab = 'endless' | 'realm' | 'daily';
@@ -48,7 +49,8 @@ export function buildLeaderboard(
     bestEndlessWave: number;
     realmIndex: number;
     todayDailyWave: number;
-  }
+  },
+  cloudPeers: CloudRankPeer[] = []
 ): { list: RankEntry[]; playerRank: RankEntry; nextTarget?: RankEntry } {
   const playerRealm = getRealmStage(playerStats.realmIndex);
   const entries: Omit<RankEntry, 'rank'>[] = [];
@@ -64,6 +66,17 @@ export function buildLeaderboard(
         scoreWave: wave,
         isPlayer: false
       });
+    }
+    for (const peer of cloudPeers) {
+      if (peer.dailyWave > 0) {
+        entries.push({
+          name: peer.name,
+          sect: peer.sect,
+          realmBadge: getRealmStage(peer.realmIdx).badge,
+          scoreWave: peer.dailyWave,
+          isPlayer: false
+        });
+      }
     }
     entries.push({
       name: '道友本人（我）',
@@ -83,6 +96,17 @@ export function buildLeaderboard(
         isPlayer: false
       });
     }
+    for (const peer of cloudPeers) {
+      if (peer.bestWave > 0) {
+        entries.push({
+          name: peer.name,
+          sect: peer.sect,
+          realmBadge: getRealmStage(peer.realmIdx).badge,
+          scoreWave: peer.bestWave,
+          isPlayer: false
+        });
+      }
+    }
     entries.push({
       name: '道友本人（我）',
       sect: '护炉本宗',
@@ -101,6 +125,17 @@ export function buildLeaderboard(
         scoreWave: r.realmIdx * 10000 + r.baseWave,
         isPlayer: false
       });
+    }
+    for (const peer of cloudPeers) {
+      if (peer.realmIdx > 0 || peer.bestWave > 0) {
+        entries.push({
+          name: peer.name,
+          sect: peer.sect,
+          realmBadge: getRealmStage(peer.realmIdx).badge,
+          scoreWave: peer.realmIdx * 10000 + peer.bestWave,
+          isPlayer: false
+        });
+      }
     }
     entries.push({
       name: '道友本人（我）',

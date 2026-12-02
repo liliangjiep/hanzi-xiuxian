@@ -37,11 +37,18 @@ async function bootstrapWechat(): Promise<void> {
   const session = new BattleSession(save, sound, telemetry);
   const app = new GameAppRenderer(platform, assets, save, sound, telemetry, adManager, session);
 
-  // #12 微信切后台保存快照
+  // 启动后异步拉取微信云开发存档（清缓存或换手机重进时无感恢复仙籍，不阻塞首屏启动）
+  void save.syncFromCloudOnBoot((msg, muted) => {
+    sound.setMuted(muted);
+    app.showToast(msg, 3.2);
+  });
+
+  // #12 微信切后台保存棋盘快照，并立即将最新养成修为推送至云数据库
   platform.onHide(() => {
     if (app.screen === 'battle' && !session.runEnded) {
       save.saveBattleSnapshot(session.exportSnapshot());
     }
+    void save.flushCloudSync();
   });
 
   wx.onTouchStart((res: any) => {

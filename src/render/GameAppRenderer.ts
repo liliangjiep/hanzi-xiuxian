@@ -30,7 +30,7 @@ import {
   TalentCategory
 } from '../data/talents';
 import { AdManager } from '../platform/AdManager';
-import { IPlatformAdapter } from '../platform/IPlatformAdapter';
+import { CloudRankPeer, IPlatformAdapter } from '../platform/IPlatformAdapter';
 import { AssetLoader } from './AssetLoader';
 import { EffectSystem } from './EffectSystem';
 import { ExtraModesRenderer } from './ExtraModesRenderer';
@@ -62,6 +62,11 @@ export class GameAppRenderer {
   private realmEraTab: RealmEraTab = 'mortal';
   private rankTab: LeaderboardTab = 'endless';
   private useChapterSkip = true;
+  private cloudPeersCache: Record<LeaderboardTab, CloudRankPeer[]> = {
+    endless: [],
+    realm: [],
+    daily: []
+  };
 
   // 布局缓存（战斗页）
   private arenaRect = { x: 0, y: 0, w: 375, h: 200 };
@@ -129,6 +134,21 @@ export class GameAppRenderer {
   showToast(msg: string, duration = 2.2): void {
     this.toastText = msg;
     this.toastTimer = duration;
+  }
+
+  private refreshCloudPeers(tab: LeaderboardTab): void {
+    if (!this.platform.fetchCloudPeers) return;
+    const todayKey = SeededRng.getTodayKey();
+    void this.platform
+      .fetchCloudPeers(tab, todayKey)
+      .then((peers) => {
+        if (Array.isArray(peers) && peers.length > 0) {
+          this.cloudPeersCache[tab] = peers;
+        }
+      })
+      .catch(() => {
+        // ignore
+      });
   }
 
   update(dt: number): void {
@@ -277,8 +297,11 @@ export class GameAppRenderer {
     ctx.fillText(realm.title, 70, topY + 14, realmBoxW - 78);
     ctx.font = `bold 11px sans-serif`;
     ctx.fillStyle = canBreakNow ? PALETTE.cinnabar : PALETTE.gold;
+    const cloudSynced = this.platform.getCloudStatus?.() === 'synced';
     ctx.fillText(
-      canBreakNow ? `修为 ${this.save.data.cultivation} · 可渡劫!` : `修为：${this.save.data.cultivation}`,
+      canBreakNow
+        ? `修为 ${formatCompactNum(this.save.data.cultivation)} · 可渡劫!`
+        : `修为：${formatCompactNum(this.save.data.cultivation)}${cloudSynced ? ' · 云档' : ''}`,
       70,
       topY + 29,
       realmBoxW - 78
@@ -641,6 +664,7 @@ export class GameAppRenderer {
         action: () => {
           this.sound.playClick();
           this.screen = 'leaderboard';
+          this.refreshCloudPeers(this.rankTab);
         }
       },
       {
@@ -860,9 +884,44 @@ export class GameAppRenderer {
       ctx.fillText(`铜墙铁壁 · ${this.session.wallBarrierTimer.toFixed(1)}s`, x + w / 2, wy - 8);
     }
 
+    // 先绘制飞剑灵弹与普通小怪，最后在前景层绘制 Boss 立绘，确保 Boss 永远清晰不被小怪或弹点遮盖！
+    for (const p of this.session.projectiles) {
+      const px = x + p.x * w;
+      const py = y + p.y * h;
+      const angle = Math.atan2(p.vy, p.vx);
+
+      ctx.save();
+      ctx.globalAlpha = 0.78;
+      ctx.translate(px, py);
+      ctx.rotate(angle);
+
+      if (p.style === 'sword' || p.style === 'zhu_sword' || p.style === 'yu_blade') {
+        const len = p.style === 'zhu_sword' ? 18 : 13;
+        ctx.strokeStyle = p.color;
+        ctx.lineWidth = p.style === 'zhu_sword' ? 2.6 : 2.0;
+        ctx.beginPath();
+        ctx.moveTo(-len, 0);
+        ctx.lineTo(len * 0.5, 0);
+        ctx.stroke();
+      } else {
+        ctx.fillStyle = p.color;
+        ctx.beginPath();
+        ctx.arc(0, 0, p.style === 'fen_wave' ? 5.5 : 3.8, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    const orderedEnemies = [...this.session.enemies].sort((a, b) => {
+      if ((a.trait === 'boss') !== (b.trait === 'boss')) {
+        return a.trait === 'boss' ? 1 : -1;
+      }
+      return a.y - b.y;
+    });
+
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    for (const e of this.session.enemies) {
+    for (const e of orderedEnemies) {
       const ex = x + e.x * w;
       const ey = y + e.y * h;
       const r = e.radius;
@@ -941,35 +1000,9 @@ export class GameAppRenderer {
       }
     }
 
-    for (const p of this.session.projectiles) {
-      const px = x + p.x * w;
-      const py = y + p.y * h;
-      const angle = Math.atan2(p.vy, p.vx);
-
-      ctx.save();
-      ctx.translate(px, py);
-      ctx.rotate(angle);
-
-      if (p.style === 'sword' || p.style === 'zhu_sword' || p.style === 'yu_blade') {
-        const len = p.style === 'zhu_sword' ? 20 : 14;
-        ctx.strokeStyle = p.color;
-        ctx.lineWidth = p.style === 'zhu_sword' ? 3.2 : 2.2;
-        ctx.beginPath();
-        ctx.moveTo(-len, 0);
-        ctx.lineTo(len * 0.5, 0);
-        ctx.stroke();
-      } else {
-        ctx.fillStyle = p.color;
-        ctx.beginPath();
-        ctx.arc(0, 0, p.style === 'fen_wave' ? 7 : 4.5, 0, Math.PI * 2);
-        ctx.fill();
-      }
-      ctx.restore();
-    }
-
     const activeBoss = this.session.getActiveBoss();
     if (activeBoss) {
-      this.renderActiveBossHud(ctx, screenW, y + 4, activeBoss);
+      this.renderActiveBossHud(ctx, screenW, y + 2, activeBoss);
     }
 
     ctx.restore();
@@ -1976,12 +2009,16 @@ export class GameAppRenderer {
     this.drawFullBackground(ctx, 'bg_home', w, h);
 
     const todayKey = SeededRng.getTodayKey();
-    const board = buildLeaderboard(this.rankTab, {
-      bestMainWave: this.save.data.bestWave,
-      bestEndlessWave: this.save.data.bestEndlessWave,
-      realmIndex: this.save.data.realmIndex,
-      todayDailyWave: this.save.data.dailyBestMap[todayKey] ?? 0
-    });
+    const board = buildLeaderboard(
+      this.rankTab,
+      {
+        bestMainWave: this.save.data.bestWave,
+        bestEndlessWave: this.save.data.bestEndlessWave,
+        realmIndex: this.save.data.realmIndex,
+        todayDailyWave: this.save.data.dailyBestMap[todayKey] ?? 0
+      },
+      this.cloudPeersCache[this.rankTab]
+    );
 
     this.renderSubpageHeader(
       ctx,
@@ -2019,6 +2056,7 @@ export class GameAppRenderer {
       this.registerButton(`rank_tab_${t.id}`, tx, tabY, tabW, 34, () => {
         this.sound.playClick();
         this.rankTab = t.id;
+        this.refreshCloudPeers(t.id);
       });
     });
 

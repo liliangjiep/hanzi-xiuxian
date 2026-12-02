@@ -1561,32 +1561,32 @@ export class BattleSession {
 
     // 飘字防糊屏优化：同一目标 0.2s 内节流高频跳字，并使用万/亿单位简写！
     const canPopText = (e.floatTextCd ?? 0) <= 0;
+    const cdNext = e.trait === 'boss' ? 0.34 : 0.24;
     const dmgStr = formatCompactNum(finalDmg);
-    const jitterX = e.x + (this.rng.next() - 0.5) * 0.05;
     if (counterRes.relation === 'counter' && isCrit && canPopText) {
-      e.floatTextCd = 0.2;
+      e.floatTextCd = cdNext;
       this.visualEvents.push({
         kind: 'float_text',
-        x: jitterX,
-        y: e.y - 0.036,
+        x: e.x,
+        y: e.y,
         text: `克暴!${dmgStr}`,
         color: '#C83E37'
       });
     } else if (counterRes.relation === 'counter' && canPopText) {
-      e.floatTextCd = 0.22;
+      e.floatTextCd = cdNext;
       this.visualEvents.push({
         kind: 'float_text',
-        x: jitterX,
-        y: e.y - 0.03,
+        x: e.x,
+        y: e.y,
         text: `克!${dmgStr}`,
         color: '#D97706'
       });
     } else if (isCrit && canPopText) {
-      e.floatTextCd = 0.22;
+      e.floatTextCd = cdNext;
       this.visualEvents.push({
         kind: 'float_text',
-        x: jitterX,
-        y: e.y - 0.03,
+        x: e.x,
+        y: e.y,
         text: `暴${dmgStr}`,
         color: '#C83E37'
       });

@@ -5,9 +5,11 @@ import { BRUSH_FONT, drawRoundedRect, SERIF_FONT } from './TileCache';
 interface FloatingLabel {
   x: number;
   y: number;
+  vx: number;
   vy: number;
   text: string;
   color: string;
+  isBoardLabel: boolean;
   life: number;
   maxLife: number;
 }
@@ -36,13 +38,15 @@ interface IdiomBannerAnim {
 }
 
 /**
- * 水墨粒子、天雷折线、飘字与四字神通全屏大招演出系统
+ * 水墨粒子、天雷折线、侧翼防遮挡伤害飘字与四字神通演出系统
+ * 专项视觉优化：战斗伤害数字自动分流至目标【左右两侧翼/上方空域】抛物线散开并自动错行，绝不遮挡中央 Boss 立绘！
  */
 export class EffectSystem {
   private labels: FloatingLabel[] = [];
   private rings: InkRing[] = [];
   private arcs: LightningArc[] = [];
   private banner: IdiomBannerAnim | null = null;
+  private flankSide: 1 | -1 = 1;
   public screenShakeTimer = 0;
 
   consumeEvents(
@@ -54,93 +58,155 @@ export class EffectSystem {
       const ev = events.shift()!;
       if (ev.kind === 'float_text') {
         const inBoard = ev.y > 1.0;
-        const px = inBoard
+        const txt = ev.text ?? '';
+        let px = inBoard
           ? boardRect.x + ev.x * boardRect.w
           : arenaRect.x + ev.x * arenaRect.w;
-        const py = inBoard
+        let py = inBoard
           ? boardRect.y + (ev.y - 1.0) * boardRect.h
           : arenaRect.y + ev.y * arenaRect.h;
+
+        let vx = 0;
+        let vy = -34;
+
+        if (!inBoard) {
+          // 判断是否为高频战斗受击跳字：自动移至目标左右两侧翼或斜上方，彻底让出中央 Boss 立绘视野！
+          const isCombatHit =
+            txt.includes('暴') ||
+            txt.includes('克') ||
+            txt.includes('闪避') ||
+            txt.includes('-') ||
+            /^\d/.test(txt);
+
+          if (isCombatHit) {
+            this.flankSide = this.flankSide === 1 ? -1 : 1;
+            // 若目标靠左边界则固定往右抛，靠右边界则往左抛；居中 Boss 则左右双翼对称外抛（偏移 54~66px 避开立绘本体）
+            let side: 1 | -1 = this.flankSide;
+            if (ev.x < 0.24) side = 1;
+            else if (ev.x > 0.76) side = -1;
+
+            const flankOffset = 54 + Math.random() * 14;
+            px = Math.max(
+              arenaRect.x + 36,
+              Math.min(arenaRect.x + arenaRect.w - 36, px + side * flankOffset)
+            );
+            py = Math.max(arenaRect.y + 18, py - 20);
+            vx = side * 22;
+            vy = -42;
+
+            // 同侧飘字自动向上推挤错行，杜绝数字互相叠成白团！
+            for (const existing of this.labels) {
+              if (!existing.isBoardLabel && Math.abs(existing.x - px) < 42 && Math.abs(existing.y - py) < 17) {
+                existing.y -= 16;
+              }
+            }
+
+            // 限制同屏最大战斗跳字数量为 8 条，淘汰最旧条目保持清爽
+            const combatCount = this.labels.filter((l) => !l.isBoardLabel).length;
+            if (combatCount >= 8) {
+              const oldestIdx = this.labels.findIndex((l) => !l.isBoardLabel);
+              if (oldestIdx >= 0) this.labels.splice(oldestIdx, 1);
+            }
+          }
+        }
+
         this.labels.push({
           x: px,
           y: py,
-          vy: -36,
-          text: ev.text ?? '',
+          vx,
+          vy,
+          text: txt,
           color: ev.color ?? PALETTE.inkChar,
-          life: 0.78,
-          maxLife: 0.78
+          isBoardLabel: inBoard,
+          life: inBoard ? 0.75 : 0.64,
+          maxLife: inBoard ? 0.75 : 0.64
         });
       } else if (ev.kind === 'explosion') {
-        this.rings.push({
-          x: arenaRect.x + ev.x * arenaRect.w,
-          y: arenaRect.y + ev.y * arenaRect.h,
-          maxRadius: (ev.radius ?? 0.14) * arenaRect.w,
-          color: ev.color ?? PALETTE.cinnabar,
-          life: 0.34,
-          maxLife: 0.34
-        });
+        const rx = arenaRect.x + ev.x * arenaRect.w;
+        const ry = arenaRect.y + ev.y * arenaRect.h;
+        // 同一坐标附近已有光环时不再重复堆叠红圈，防止盖住 Boss 与丹炉！
+        const duplicateRing = this.rings.some(
+          (r) => Math.hypot(r.x - rx, r.y - ry) < 28 && r.life > 0.14
+        );
+        if (!duplicateRing && this.rings.length < 4) {
+          this.rings.push({
+            x: rx,
+            y: ry,
+            maxRadius: Math.min(48, (ev.radius ?? 0.12) * arenaRect.w),
+            color: ev.color ?? PALETTE.cinnabar,
+            life: 0.28,
+            maxLife: 0.28
+          });
+        }
       } else if (ev.kind === 'merge_burst') {
         const px = boardRect.x + ev.x * boardRect.w;
         const py = boardRect.y + ev.y * boardRect.h;
         this.rings.push({
           x: px,
           y: py,
-          maxRadius: boardRect.w * 0.18,
+          maxRadius: boardRect.w * 0.16,
           color: ev.color ?? PALETTE.gold,
-          life: 0.42,
-          maxLife: 0.42
+          life: 0.38,
+          maxLife: 0.38
         });
         if (ev.text) {
           this.labels.push({
             x: px,
             y: py - 18,
-            vy: -28,
+            vx: 0,
+            vy: -26,
             text: ev.text,
             color: ev.color ?? PALETTE.cinnabar,
-            life: 0.95,
-            maxLife: 0.95
+            isBoardLabel: true,
+            life: 0.9,
+            maxLife: 0.9
           });
         }
       } else if (ev.kind === 'lightning_chain' && ev.points) {
-        this.arcs.push({
-          points: ev.points.map((pt) => ({
-            x: arenaRect.x + pt.x * arenaRect.w,
-            y: arenaRect.y + pt.y * arenaRect.h
-          })),
-          color: ev.color ?? '#7C3AED',
-          life: 0.22,
-          maxLife: 0.22
-        });
+        if (this.arcs.length < 4) {
+          this.arcs.push({
+            points: ev.points.map((pt) => ({
+              x: arenaRect.x + pt.x * arenaRect.w,
+              y: arenaRect.y + pt.y * arenaRect.h
+            })),
+            color: ev.color ?? '#7C3AED',
+            life: 0.18,
+            maxLife: 0.18
+          });
+        }
       } else if (ev.kind === 'furnace_nova') {
         const px = arenaRect.x + arenaRect.w * 0.5;
-        const py = arenaRect.y + arenaRect.h * 0.98;
+        const py = arenaRect.y + arenaRect.h * 0.96;
         this.rings.push({
           x: px,
           y: py,
-          maxRadius: arenaRect.w * 0.65,
+          maxRadius: arenaRect.w * 0.45,
           color: ev.color ?? PALETTE.gold,
-          life: 0.55,
-          maxLife: 0.55
+          life: 0.45,
+          maxLife: 0.45
         });
-        this.screenShakeTimer = 0.24;
+        this.screenShakeTimer = 0.2;
         if (ev.text) {
           this.labels.push({
             x: px,
-            y: py - 26,
-            vy: -24,
+            y: arenaRect.y + 24, // 移至战场上方横条空域提示，不挡丹炉与Boss
+            vx: 0,
+            vy: -14,
             text: ev.text,
             color: ev.color ?? PALETTE.cinnabar,
-            life: 1.25,
-            maxLife: 1.25
+            isBoardLabel: true,
+            life: 1.15,
+            maxLife: 1.15
           });
         }
       } else if (ev.kind === 'idiom_cast' && ev.idiomName) {
         this.banner = {
           name: ev.idiomName,
           color: ev.color ?? PALETTE.cinnabar,
-          life: 1.35,
-          maxLife: 1.35
+          life: 1.2,
+          maxLife: 1.2
         };
-        this.screenShakeTimer = 0.28;
+        this.screenShakeTimer = 0.22;
       }
     }
   }
@@ -152,6 +218,7 @@ export class EffectSystem {
 
     for (let i = this.labels.length - 1; i >= 0; i--) {
       const l = this.labels[i];
+      l.x += l.vx * dt;
       l.y += l.vy * dt;
       l.life -= dt;
       if (l.life <= 0) this.labels.splice(i, 1);
@@ -178,13 +245,13 @@ export class EffectSystem {
   render(ctx: CanvasRenderingContext2D, screenW: number, screenH: number): void {
     ctx.save();
 
-    // 1. 水墨扩散光环
+    // 1. 轻柔半透明水墨涟漪（大幅降低线宽与不透明度，绝不遮盖 Boss 细节）
     for (const r of this.rings) {
       const p = 1 - r.life / r.maxLife;
-      const radius = r.maxRadius * (0.25 + 0.75 * p);
-      ctx.globalAlpha = Math.max(0, (1 - p) * 0.65);
+      const radius = r.maxRadius * (0.3 + 0.7 * p);
+      ctx.globalAlpha = Math.max(0, (1 - p) * 0.28);
       ctx.strokeStyle = r.color;
-      ctx.lineWidth = Math.max(1.5, 5 * (1 - p));
+      ctx.lineWidth = Math.max(1, 2.2 * (1 - p));
       ctx.beginPath();
       ctx.arc(r.x, r.y, radius, 0, Math.PI * 2);
       ctx.stroke();
@@ -192,17 +259,17 @@ export class EffectSystem {
 
     // 2. 天雷锯齿闪电链
     for (const a of this.arcs) {
-      const alpha = a.life / a.maxLife;
+      const alpha = (a.life / a.maxLife) * 0.75;
       ctx.globalAlpha = alpha;
       ctx.strokeStyle = a.color;
-      ctx.lineWidth = 2.6;
+      ctx.lineWidth = 2.0;
       ctx.beginPath();
       a.points.forEach((pt, idx) => {
         if (idx === 0) ctx.moveTo(pt.x, pt.y);
         else {
           const prev = a.points[idx - 1];
-          const midX = (prev.x + pt.x) / 2 + (Math.random() - 0.5) * 14;
-          const midY = (prev.y + pt.y) / 2 + (Math.random() - 0.5) * 10;
+          const midX = (prev.x + pt.x) / 2 + (Math.random() - 0.5) * 12;
+          const midY = (prev.y + pt.y) / 2 + (Math.random() - 0.5) * 8;
           ctx.lineTo(midX, midY);
           ctx.lineTo(pt.x, pt.y);
         }
@@ -210,21 +277,21 @@ export class EffectSystem {
       ctx.stroke();
     }
 
-    // 3. 伤害/产矿飘字
+    // 3. 侧翼精巧飘字（缩小描边与字号，干净利落）
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     for (const l of this.labels) {
-      const alpha = Math.min(1, (l.life / l.maxLife) * 1.4);
+      const alpha = Math.min(0.94, (l.life / l.maxLife) * 1.35);
       ctx.globalAlpha = alpha;
-      ctx.font = `bold 15px ${SERIF_FONT}`;
-      ctx.lineWidth = 3;
-      ctx.strokeStyle = 'rgba(243, 237, 226, 0.92)';
+      ctx.font = `bold ${l.isBoardLabel ? 13 : 12}px ${SERIF_FONT}`;
+      ctx.lineWidth = 2.0;
+      ctx.strokeStyle = 'rgba(243, 237, 226, 0.85)';
       ctx.strokeText(l.text, l.x, l.y);
       ctx.fillStyle = l.color;
       ctx.fillText(l.text, l.x, l.y);
     }
 
-    // 4. 四字神通全屏水墨横幅演出
+    // 4. 四字神通顶部流光横幅（上移至屏幕顶部 13% 区域且半透明，不挡战场中央 Boss！）
     if (this.banner) {
       const progress = 1 - this.banner.life / this.banner.maxLife;
       const fade =
@@ -234,35 +301,30 @@ export class EffectSystem {
             ? (1 - progress) / 0.22
             : 1;
 
-      ctx.globalAlpha = fade * 0.36;
-      ctx.fillStyle = '#1F1B18';
-      ctx.fillRect(0, 0, screenW, screenH);
-
-      ctx.globalAlpha = fade;
-      const bw = screenW * 0.82;
-      const bh = 78;
+      ctx.globalAlpha = fade * 0.92;
+      const bw = screenW * 0.78;
+      const bh = 54;
       const bx = (screenW - bw) / 2;
-      const by = screenH * 0.27;
+      const by = screenH * 0.085;
 
-      drawRoundedRect(ctx, bx, by, bw, bh, 12);
-      ctx.fillStyle = PALETTE.paperLight;
+      drawRoundedRect(ctx, bx, by, bw, bh, 10);
+      ctx.fillStyle = 'rgba(250, 246, 238, 0.92)';
       ctx.fill();
-      ctx.lineWidth = 2.5;
+      ctx.lineWidth = 2;
       ctx.strokeStyle = PALETTE.gold;
       ctx.stroke();
 
-      ctx.font = `42px ${BRUSH_FONT}`;
+      ctx.font = `30px ${BRUSH_FONT}`;
       ctx.fillStyle = PALETTE.inkChar;
-      ctx.fillText(this.banner.name, screenW * 0.46, by + bh / 2 + 2);
+      ctx.fillText(this.banner.name, screenW * 0.45, by + bh / 2 + 1);
 
-      // 朱砂神通印章砸落
-      const sealSize = 42;
-      const sx = bx + bw - sealSize - 18;
+      const sealSize = 32;
+      const sx = bx + bw - sealSize - 14;
       const sy = by + (bh - sealSize) / 2;
-      drawRoundedRect(ctx, sx, sy, sealSize, sealSize, 6);
+      drawRoundedRect(ctx, sx, sy, sealSize, sealSize, 5);
       ctx.fillStyle = PALETTE.cinnabar;
       ctx.fill();
-      ctx.font = `bold 15px ${SERIF_FONT}`;
+      ctx.font = `bold 12px ${SERIF_FONT}`;
       ctx.fillStyle = '#FAF6EE';
       ctx.fillText('神通', sx + sealSize / 2, sy + sealSize / 2);
     }
