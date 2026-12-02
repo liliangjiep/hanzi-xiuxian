@@ -448,7 +448,9 @@ export function getWaveDefinition(wave: number): WaveDefinition {
     const tpl = MINI_BOSS_ROSTER[idx];
     const tierScale = 1 + Math.min(3.2, Math.floor(wave / 50) * 0.16);
     const bossHp = Math.round(hpBase * 10.5 * tierScale);
-    const bossArmor = Math.min(110, Math.round(tpl.armor + wave * 0.12));
+    // 前 40 关新手过渡期平滑重甲妖将护甲（第 30 关魔龟由 79 甲平滑至 52 甲，既凸显火系融甲优势又不至于刮痧卡死）
+    const baseBossArmor = wave <= 40 && tpl.armor > 50 ? 48 : tpl.armor;
+    const bossArmor = Math.min(110, Math.round(baseBossArmor + wave * 0.12));
     const eraPrefix = wave > 750 ? '混元·' : wave > 300 ? '仙魔·' : wave > 50 ? '真·' : '';
 
     return {

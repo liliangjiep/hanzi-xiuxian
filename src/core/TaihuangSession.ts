@@ -126,6 +126,8 @@ export interface PathMonster {
   gateDmgRatio: number; // 按山门最大血量百分比结算撞门伤害
 
   blockedByPadIdx: number | null; // 被哪座阵台的近战弟子正面截停肉搏中！
+  bossBlockTimer: number; // Boss 与当前近战阵台交锋累计时长（满阈值即震退破障继续推进，杜绝单阵台无限卡死）
+  brokenPadIds: number[]; // 本次行进已被该 Boss 震破过阻挡的阵台索引，需后续弯道近战接力阻截
   ccImmuneTimer: number; // 控制霸体冷却，防止劫字出生点无限永冻死锁！
   stunTimer: number;
   freezeTimer: number;
@@ -751,7 +753,9 @@ export class TaihuangSession {
   }
 
   openBrushOnPad(pad: TaihuangPad): boolean {
-    if (this.brushCount <= 0 || !pad.tile || pad.tile.charKey === 'wildcard_dao') return false;
+    if (this.brushCount <= 0 || !pad.tile) return false;
+    const cfg = ALL_CHARS_MAP[pad.tile.charKey];
+    if (!cfg || cfg.kind === 'wildcard' || cfg.kind === 'fusion') return false;
     this.brushTargetPad = pad;
     this.brushChoices = buildSmartBrushChoices(
       pad.tile,
@@ -1105,6 +1109,8 @@ export class TaihuangSession {
           bounty: Math.max(4, Math.round(entry.bounty * 0.85)),
           gateDmgRatio: isBoss ? 0.65 : entry.trait === 'armored' ? 0.22 : 0.12,
           blockedByPadIdx: null,
+          bossBlockTimer: 0,
+          brokenPadIds: [],
           ccImmuneTimer: 0,
           stunTimer: 0,
           freezeTimer: 0,
@@ -1202,9 +1208,10 @@ export class TaihuangSession {
         continue;
       }
 
-      // 检查是否正在被近战修士正面阻挡截停！（天魔狂暴状态下无视阻挡）
+      // 检查是否正在被近战修士正面阻挡截停！（天魔狂暴状态下无视阻挡；巨型妖王交锋满阈值将震退单座阵台继续推进）
       if (this.isWaveEnraged) {
         m.blockedByPadIdx = null;
+        m.bossBlockTimer = 0;
       } else if (m.blockedByPadIdx !== null) {
         const blocker = this.pads[m.blockedByPadIdx];
         if (
@@ -1212,31 +1219,67 @@ export class TaihuangSession {
           !blocker.tile ||
           !isTaihuangMeleeChar(blocker.tile.charKey) ||
           blocker.stunDebuffTimer > 0 ||
+          (m.isBoss && m.brokenPadIds.includes(blocker.index)) ||
           Math.hypot(m.x - blocker.x, m.y - blocker.y) > 0.27
         ) {
           m.blockedByPadIdx = null;
+          m.bossBlockTimer = 0;
+        } else if (m.isBoss) {
+          m.bossBlockTimer += dt;
+          const isHeavyTank =
+            blocker.tile.charKey === 'dun' ||
+            blocker.tile.charKey === 'fusion_lian' ||
+            blocker.tile.charKey === 'wildcard_dao';
+          const maxHoldSec = isHeavyTank ? 4.8 : 3.5;
+          if (m.bossBlockTimer >= maxHoldSec) {
+            m.brokenPadIds.push(blocker.index);
+            m.blockedByPadIdx = null;
+            m.bossBlockTimer = 0;
+            this.spellFx.push({
+              kind: 'shockwave',
+              x: m.x,
+              y: m.y,
+              tx: m.x,
+              ty: m.y,
+              radius: 0.18,
+              color: '#D97706',
+              life: 0.32,
+              maxLife: 0.32
+            });
+            this.visualEvents.push({
+              kind: 'float_text',
+              x: m.x,
+              y: m.y - 0.03,
+              text: '破障推进!',
+              color: '#D97706'
+            });
+          }
         }
       }
 
       if (!this.isWaveEnraged && m.blockedByPadIdx === null) {
-        // 寻找沿途是否有尚有阻挡余量的近战修士拦截！
+        // 寻找沿途是否有尚有阻挡余量且未被该 Boss 震破过的近战修士接力拦截！
         for (const pad of this.pads) {
+          if (m.isBoss && m.brokenPadIds.includes(pad.index)) continue;
           const cap = this.getPadBlockCapacity(pad);
           if (cap <= 0) continue;
           if (Math.hypot(m.x - pad.x, m.y - pad.y) <= 0.21) {
             const curBlocked = this.monsters.filter((o) => o.blockedByPadIdx === pad.index).length;
             if (curBlocked < cap) {
               m.blockedByPadIdx = pad.index;
+              m.bossBlockTimer = 0;
               break;
             }
           }
         }
       }
 
-      // 未被截停则继续向终点护宗山门推进！
-      if (m.blockedByPadIdx === null) {
+      // 普通小怪被截停时原地肉搏；巨型 Boss 被近战纠缠时仍以 25% 缓速压境，绝不原地死锁！
+      const canAdvance = m.blockedByPadIdx === null || m.isBoss;
+      if (canAdvance) {
+        const clashFactor = m.blockedByPadIdx !== null && m.isBoss ? 0.25 : 1.0;
         const slowFactor = m.slowTimer > 0 && !this.isWaveEnraged ? 0.55 : 1.0;
-        m.dist += m.speed * slowFactor * enrageSpeedMult * dt;
+        m.dist += m.speed * clashFactor * slowFactor * enrageSpeedMult * dt;
         const [nx, ny] = sampleTaihuangPath(m.dist);
         m.x = nx;
         m.y = ny;
@@ -1348,6 +1391,8 @@ export class TaihuangSession {
           bounty: 15,
           gateDmgRatio: 0.16,
           blockedByPadIdx: null,
+          bossBlockTimer: 0,
+          brokenPadIds: [],
           ccImmuneTimer: 0,
           stunTimer: 0,
           freezeTimer: 0,

@@ -1361,30 +1361,22 @@ export class GameAppRenderer {
     barY: number,
     barH: number
   ): void {
-    const bx = this.boardRect.x;
-    const bw = this.boardRect.w;
+    const bx = 12;
+    const bw = _w - 24;
+    const closeW = 52;
 
     ctx.save();
     drawRoundedRect(ctx, bx, barY, bw, barH, 8);
-    ctx.fillStyle = 'rgba(243, 237, 226, 0.92)';
+    ctx.fillStyle = 'rgba(243, 237, 226, 0.95)';
     ctx.fill();
-    ctx.strokeStyle = 'rgba(182, 155, 114, 0.65)';
-    ctx.lineWidth = 1;
+    ctx.strokeStyle = PALETTE.gold;
+    ctx.lineWidth = 1.2;
     ctx.stroke();
 
     ctx.textBaseline = 'middle';
     const cell = this.session.inspectedCell;
     const stats = cell ? this.session.getTileLiveStats(cell) : null;
-
     if (!stats) {
-      ctx.textAlign = 'center';
-      ctx.font = `11px ${SERIF_FONT}`;
-      ctx.fillStyle = PALETTE.inkMuted;
-      ctx.fillText(
-        '轻点任意玉字查看实时攻击/暴击/穿甲/克制 · 左下可查全配方表',
-        bx + bw / 2,
-        barY + barH / 2
-      );
       ctx.restore();
       return;
     }
@@ -1398,35 +1390,51 @@ export class GameAppRenderer {
 
     let detail = '';
     if (cfg.key === 'zhen') {
-      detail = `十字4格攻速+35% · 伤害+25% · 暴击+8%`;
+      detail = `十字4格攻速+35%·伤害+25%·暴击+8%`;
     } else if (cfg.key === 'ju' || cfg.key === 'fusion_xian') {
-      const per3s = TIER_STYLES[tier].juProducePer3s * (cfg.key === 'fusion_xian' ? 2 : 1);
-      detail = `每3秒+${per3s}灵石 | 攻${finalAtk} | 暴击${Math.round(critRate * 100)}%`;
+      const per3s = (TIER_STYLES[tier]?.juProducePer3s ?? 6) * (cfg.key === 'fusion_xian' ? 2 : 1);
+      detail = `每3秒+${per3s}灵 | 攻${finalAtk} | 暴${Math.round(critRate * 100)}%`;
     } else if (cfg.key === 'dun' || cfg.key === 'fusion_lian') {
-      detail = `前排每${cfg.atkInterval}s叠盾 · 反伤近战妖兽`;
+      detail = `前排每${cfg.atkInterval}s叠盾 · 反伤近战`;
     } else {
       const hitTag = trueStrike ? '·必中' : '';
-      const penTag = armorPen > 0 ? `·穿甲${Math.round(armorPen * 100)}%` : '';
-      detail = `攻${finalAtk} | 速${attacksPerSec}/s | 暴${Math.round(critRate * 100)}%(${critMult.toFixed(1)}×) | ${counterText}${penTag}${hitTag}`;
+      const penTag = armorPen > 0 ? `·穿${Math.round(armorPen * 100)}%` : '';
+      detail = `攻${finalAtk} | ${attacksPerSec}/s | 暴${Math.round(critRate * 100)}%(${critMult.toFixed(1)}×) | ${counterText}${penTag}${hitTag}`;
     }
 
     ctx.textAlign = 'left';
-    ctx.font = `bold 11px ${SERIF_FONT}`;
+    ctx.font = `bold 10.5px ${SERIF_FONT}`;
     ctx.fillStyle = elem.color;
-    const head = `【${cfg.subtitle ?? cfg.hanzi} Lv.${tier}·${tierName}】`;
-    ctx.fillText(head, bx + 8, barY + barH / 2);
+    const head = `【${cfg.hanzi}·Lv.${tier}${tierName}】`;
+    ctx.fillText(head, bx + 7, barY + barH / 2);
 
     const headW = ctx.measureText(head).width;
-    ctx.font = `bold 11px sans-serif`;
+    ctx.font = `bold 10px ${SERIF_FONT}`;
     ctx.fillStyle = PALETTE.inkChar;
-    ctx.fillText(detail, bx + 10 + headW, barY + barH / 2, bw - headW - 18);
+    ctx.fillText(detail, bx + 9 + headW, barY + barH / 2, Math.max(60, bw - headW - closeW - 18));
+
+    // 右侧一键切回 4 枚本命仙法栏按钮
+    const cx = bx + bw - closeW - 3;
+    const cy = barY + 3;
+    const ch = barH - 6;
+    drawRoundedRect(ctx, cx, cy, closeW, ch, 6);
+    ctx.fillStyle = PALETTE.cinnabar;
+    ctx.fill();
+    ctx.textAlign = 'center';
+    ctx.font = `bold 9.5px ${SERIF_FONT}`;
+    ctx.fillStyle = '#FAF6EE';
+    ctx.fillText('✕仙法', cx + closeW / 2, barY + barH / 2);
+    this.registerButton('btn_close_tile_inspect', cx, barY, closeW + 3, barH, () => {
+      this.sound.playClick();
+      this.session.inspectedCell = null;
+    });
 
     ctx.restore();
   }
 
   /**
    * v4.2 红队小屏优化：棋盘上方 30px 黄金槽位常态渲染【4枚本命仙法玉符】，
-   * 仅当玩家点选字块时显示简明检视浮标（右侧带 ✕ 一键切回仙法栏），零像素挤压战场！
+   * 仅当玩家轻点字块时显示简明检视浮标（右侧带 ✕仙法 一键切回），零像素挤压战场！
    */
   private renderSpellOrInspectBar(
     ctx: CanvasRenderingContext2D,
@@ -1434,6 +1442,22 @@ export class GameAppRenderer {
     barY: number,
     barH: number
   ): void {
+    // 若激活了五行 3/5 同源共鸣，在仙法栏右上方空域展示共鸣徽标（避开左侧🔥淬阵按钮）
+    if (this.session.elementResonance.actives.length > 0) {
+      const resLabel = this.session.elementResonance.actives.map((a) => a.label).join(' · ');
+      ctx.save();
+      ctx.textAlign = 'right';
+      ctx.font = `bold 9px ${SERIF_FONT}`;
+      ctx.fillStyle = PALETTE.cinnabarDark;
+      ctx.fillText(`✦共鸣:${resLabel}`, w - 14, barY - 6, w * 0.46);
+      ctx.restore();
+    }
+
+    if (this.session.tutorialStep === 0 && this.session.inspectedCell?.tile) {
+      this.renderInspectedTileBar(ctx, w, barY, barH);
+      return;
+    }
+
     const gap = 6;
     const totalW = w - 24;
     const btnW = (totalW - gap * 3) / 4;
@@ -1499,14 +1523,6 @@ export class GameAppRenderer {
       });
     });
 
-    // 若激活了五行 3/5 同源共鸣，在仙法栏左上角悬浮极简共鸣小徽标
-    if (this.session.elementResonance.actives.length > 0) {
-      const resLabel = this.session.elementResonance.actives.map((a) => a.label).join(' · ');
-      ctx.textAlign = 'left';
-      ctx.font = `bold 9px ${SERIF_FONT}`;
-      ctx.fillStyle = PALETTE.cinnabarDark;
-      ctx.fillText(`共鸣:${resLabel}`, 14, barY - 6, w * 0.55);
-    }
     ctx.restore();
   }
 
@@ -4067,6 +4083,7 @@ export class GameAppRenderer {
       Boolean(
         this.session.pendingRevivePrompt ||
           this.session.pendingRelicChoices ||
+          this.session.pendingEncounterChoices ||
           this.session.brushChoices ||
           this.inBattleGuideOpen ||
           this.session.paused ||
@@ -4076,10 +4093,9 @@ export class GameAppRenderer {
     if (this.screen === 'battle' && !modalBlocking) {
       const cell = this.hitTestBoardCell(px, py);
       if (cell && cell.unlocked && cell.tile) {
-        this.session.inspectedCell = cell;
         if (this.session.selectingBrushTarget) {
           if (!this.session.openBrushOnCell(cell)) {
-            this.showToast('万能【道】字无需改写，请选择其他基础字块');
+            this.showToast('融合神字与万能【道】无需改写，请点选基础字块');
           }
           return;
         }
@@ -4093,10 +4109,11 @@ export class GameAppRenderer {
       }
     }
 
-    // 模式二（万仙个人论道）棋盘拖拽与灵笔改字交互
+    // 模式二（万仙个人论道）棋盘拖拽与灵笔改字交互（暂停/弹窗期间放行给底层弹窗按钮）
     if (
       this.screen === 'pvp_battle' &&
       !this.inBattleGuideOpen &&
+      !this.pvpSession.paused &&
       !this.pvpSession.ended &&
       !this.pvpSession.pendingRevivePrompt &&
       !this.pvpSession.brushChoices
@@ -4109,7 +4126,9 @@ export class GameAppRenderer {
         if (cell && cell.unlocked && cell.tile) {
           this.pvpSession.inspectedCell = cell;
           if (this.pvpSession.selectingBrushTarget) {
-            this.pvpSession.openBrushOnCell(cell);
+            if (!this.pvpSession.openBrushOnCell(cell)) {
+              this.showToast('融合神字与万能【道】无需改写，请点选基础字块');
+            }
             return;
           }
           this.extraRenderer.pvpDraggingCell = cell;
@@ -4120,10 +4139,11 @@ export class GameAppRenderer {
       }
     }
 
-    // 模式三（太荒九曲阵）18 座灵脉阵台 3D 修士拖拽合成与灵笔改命交互
+    // 模式三（太荒九曲阵）18 座灵脉阵台 3D 修士拖拽合成与灵笔改命交互（暂停/弹窗期间放行给底层弹窗按钮）
     if (
       this.screen === 'taihuang_battle' &&
       !this.inBattleGuideOpen &&
+      !this.taihuangSession.paused &&
       !this.taihuangSession.ended &&
       !this.taihuangSession.pendingRevivePrompt &&
       !this.taihuangSession.brushChoices
@@ -4133,7 +4153,7 @@ export class GameAppRenderer {
         this.taihuangSession.inspectedPad = pad;
         if (this.taihuangSession.selectingBrushTarget) {
           if (!this.taihuangSession.openBrushOnPad(pad)) {
-            this.showToast('万能麒麟无需改写，请点选其他基础修士');
+            this.showToast('融合神字与万能麒麟无需改写，请点选基础修士');
           }
           return;
         }
@@ -4220,7 +4240,7 @@ export class GameAppRenderer {
 
     if (Math.hypot(px - this.dragStartPos.x, py - this.dragStartPos.y) < 8) {
       this.hoverMelt = false;
-      this.session.inspectedCell = from;
+      this.session.inspectedCell = this.session.inspectedCell === from ? null : from;
       this.sound.playClick();
       return;
     }

@@ -1491,6 +1491,24 @@ export class ExtraModesRenderer {
       if (cell.tile && this.pvpDraggingCell !== cell) {
         const surf = this.tileCache.getTileSurface(cell.tile.charKey, cell.tile.tier, tileSz);
         ctx.drawImage(surf, cx + (cw - tileSz) / 2, cy + (ch - tileSz) / 2, tileSz, tileSz);
+
+        const cfg = ALL_CHARS_MAP[cell.tile.charKey];
+        const brushEligible =
+          this.pvp.selectingBrushTarget &&
+          Boolean(cfg && cfg.kind !== 'wildcard' && cfg.kind !== 'fusion');
+        if (brushEligible || this.pvp.inspectedCell === cell) {
+          drawRoundedRect(
+            ctx,
+            cx + (cw - tileSz) / 2 - 1.5,
+            cy + (ch - tileSz) / 2 - 1.5,
+            tileSz + 3,
+            tileSz + 3,
+            8
+          );
+          ctx.strokeStyle = brushEligible ? PALETTE.cinnabar : PALETTE.goldBright;
+          ctx.lineWidth = brushEligible ? 2.2 : 1.8;
+          ctx.stroke();
+        }
       }
     }
   }
@@ -1581,7 +1599,7 @@ export class ExtraModesRenderer {
     const barContentH = 46;
     const topH = topSafeOffset + barContentH;
     const warnBarH = 26;
-    const inspectH = 54;
+    const inspectH = 62;
     const bottomH = 88 + this.safeArea.bottom;
 
     const warnY = topH + 2;
@@ -1920,6 +1938,41 @@ export class ExtraModesRenderer {
       }
     }
 
+    // 3.5 绘制近战阵台正面跨道拦截剑气锁链（清晰反馈高台近战正在交锋阻截道路上的妖王/妖兽！）
+    const badgedPads = new Set<number>();
+    for (const m of this.taihuang.monsters) {
+      if (m.blockedByPadIdx === null) continue;
+      const blocker = this.taihuang.pads[m.blockedByPadIdx];
+      if (!blocker || !blocker.tile) continue;
+      const px = ar.x + blocker.x * ar.w;
+      const py = ar.y + blocker.y * ar.h;
+      const mx = ar.x + m.x * ar.w;
+      const my = ar.y + m.y * ar.h;
+
+      ctx.save();
+      ctx.strokeStyle = m.isBoss ? 'rgba(200, 62, 55, 0.78)' : 'rgba(217, 119, 6, 0.65)';
+      ctx.lineWidth = m.isBoss ? 2.2 : 1.6;
+      ctx.setLineDash([4, 3]);
+      ctx.beginPath();
+      ctx.moveTo(px, py - 4);
+      ctx.lineTo(mx, my);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      if (!badgedPads.has(blocker.index)) {
+        badgedPads.add(blocker.index);
+        const midX = (px + mx) * 0.5;
+        const midY = (py - 4 + my) * 0.5;
+        drawRoundedRect(ctx, midX - 18, midY - 7, 36, 14, 5);
+        ctx.fillStyle = m.isBoss ? 'rgba(153, 27, 27, 0.88)' : 'rgba(180, 83, 9, 0.86)';
+        ctx.fill();
+        ctx.font = `bold 8.5px ${SERIF_FONT}`;
+        ctx.fillStyle = '#FAF6EE';
+        ctx.fillText(m.isBoss ? '⚔缠斗' : '⚔阻截', midX, midY);
+      }
+      ctx.restore();
+    }
+
     // 4. 绘制 18 座灵脉阵台与微缩 3D 玉雕施法修士！
     for (const pad of this.taihuang.pads) {
       const px = ar.x + pad.x * ar.w;
@@ -2139,32 +2192,32 @@ export class ExtraModesRenderer {
         const atk = getCharPanelAtk(pad.tile.charKey, pad.tile.tier);
         const isMelee = isTaihuangMeleeChar(pad.tile.charKey);
         const blkCap = this.taihuang.getPadBlockCapacity(pad);
-        ctx.font = `bold 12px ${SERIF_FONT}`;
+        ctx.font = `bold 10.5px ${SERIF_FONT}`;
         ctx.fillStyle = PALETTE.inkChar;
         ctx.fillText(
           `Lv.${pad.tile.tier}【${cfg.hanzi}】${cfg.roleLabel} · 面板攻 ${atk} · ${isMelee ? `近战阻挡 ${blkCap} 妖+顺劈` : '高台跨道远程施法'}`,
-          x + 12,
-          y + 18,
-          w - 24
+          x + 10,
+          y + 11,
+          w - 20
         );
-        ctx.font = `10.5px ${SERIF_FONT}`;
+        ctx.font = `9.5px ${SERIF_FONT}`;
         ctx.fillStyle = ELEMENT_META[cfg.element].color;
         const idiomStr =
           this.taihuang.activeIdioms.length > 0
-            ? ` | 已激活神通：${this.taihuang.activeIdioms.map((i) => i.name).join('·')}`
+            ? ` | 神通：${this.taihuang.activeIdioms.map((i) => i.name).join('·')}`
             : '';
-        ctx.fillText(`${cfg.desc}${idiomStr}`, x + 12, y + 38, w - 24);
+        ctx.fillText(`${cfg.desc}${idiomStr}`, x + 10, y + 24.5, w - 20);
         return;
       }
     }
 
-    ctx.font = `bold 11.5px ${SERIF_FONT}`;
+    ctx.font = `bold 10.5px ${SERIF_FONT}`;
     ctx.fillStyle = PALETTE.inkMuted;
     ctx.fillText(
       '点击任意阵台查看3D修士属性；同阶同字二合升阶，Lv.2+异字可跨系融合（如剑+雷=诛）！',
-      x + 12,
+      x + 10,
       y + h / 2,
-      w - 24
+      w - 20
     );
   }
 
@@ -2552,6 +2605,7 @@ export class ExtraModesRenderer {
       const bx = x + idx * (btnW + gap);
       drawRoundedRect(ctx, bx, y, btnW, h, 7);
       if (!st.unlocked) {
+        const reqBadge = getRealmStage(sp.unlockRealmIndex).badge;
         ctx.fillStyle = 'rgba(207, 193, 168, 0.72)';
         ctx.fill();
         ctx.strokeStyle = PALETTE.boardLine;
@@ -2560,7 +2614,10 @@ export class ExtraModesRenderer {
         ctx.textBaseline = 'middle';
         ctx.font = `bold 9px ${SERIF_FONT}`;
         ctx.fillStyle = PALETTE.inkSubtle;
-        ctx.fillText(`🔒${getRealmStage(sp.unlockRealmIndex).badge}`, bx + btnW / 2, y + h / 2);
+        ctx.fillText(`🔒${reqBadge}`, bx + btnW / 2, y + h / 2);
+        regBtn(`${prefix}_spell_lock_${sp.id}`, bx, y, btnW, h, () => {
+          this.showToast(`突破至【${reqBadge}】境并在主页【仙途境界-本命仙法】研习解锁！`);
+        });
         return;
       }
       ctx.fillStyle = st.ready ? st.evo.color : 'rgba(65, 58, 52, 0.8)';

@@ -5,6 +5,7 @@ import { BRUSH_FONT, drawRoundedRect, SERIF_FONT } from './TileCache';
 interface FloatingLabel {
   x: number;
   y: number;
+  minY: number;
   vx: number;
   vy: number;
   text: string;
@@ -77,9 +78,10 @@ export class EffectSystem {
 
         let vx = 0;
         let vy = -34;
+        const minY = inBoard ? 8 : arenaRect.y + 13;
 
         if (!inBoard) {
-          // 判断是否为高频战斗受击跳字：自动移至目标左右两侧翼或斜上方，彻底让出中央 Boss 立绘视野！
+          // 判断是否为高频战斗受击跳字：自动移至目标左右两侧翼或斜上方，彻底让出中央 Boss 立绘视野且严禁越过战场顶边遮挡按钮！
           const isCombatHit =
             txt.includes('暴') ||
             txt.includes('克') ||
@@ -94,19 +96,20 @@ export class EffectSystem {
             if (ev.x < 0.24) side = 1;
             else if (ev.x > 0.76) side = -1;
 
-            const flankOffset = 54 + Math.random() * 14;
+            const nearTopEdge = ev.y < 0.2;
+            const flankOffset = (nearTopEdge ? 58 : 54) + Math.random() * 14;
             px = Math.max(
               arenaRect.x + 36,
               Math.min(arenaRect.x + arenaRect.w - 36, px + side * flankOffset)
             );
-            py = Math.max(arenaRect.y + 18, py - 20);
-            vx = side * 22;
-            vy = -42;
+            py = Math.max(minY, py - (nearTopEdge ? 6 : 20));
+            vx = side * (nearTopEdge ? 28 : 22);
+            vy = nearTopEdge ? -12 : -36;
 
-            // 同侧飘字自动向上推挤错行，杜绝数字互相叠成白团！
+            // 同侧飘字自动错行且严守顶边安全界，杜绝数字飞出战场盖住上方【合凡/淬阵】按钮！
             for (const existing of this.labels) {
               if (!existing.isBoardLabel && Math.abs(existing.x - px) < 42 && Math.abs(existing.y - py) < 17) {
-                existing.y -= 16;
+                existing.y = Math.max(existing.minY, existing.y - 15);
               }
             }
 
@@ -116,12 +119,16 @@ export class EffectSystem {
               const oldestIdx = this.labels.findIndex((l) => !l.isBoardLabel);
               if (oldestIdx >= 0) this.labels.splice(oldestIdx, 1);
             }
+          } else {
+            py = Math.max(minY, py);
+            if (ev.y < 0.2) vy = -12;
           }
         }
 
         this.labels.push({
           x: px,
           y: py,
+          minY,
           vx,
           vy,
           text: txt,
@@ -162,6 +169,7 @@ export class EffectSystem {
           this.labels.push({
             x: px,
             y: py - 18,
+            minY: 8,
             vx: 0,
             vy: -26,
             text: ev.text,
@@ -199,6 +207,7 @@ export class EffectSystem {
           this.labels.push({
             x: px,
             y: arenaRect.y + 24, // 移至战场上方横条空域提示，不挡丹炉与Boss
+            minY: arenaRect.y + 14,
             vx: 0,
             vy: -14,
             text: ev.text,
@@ -228,7 +237,7 @@ export class EffectSystem {
     for (let i = this.labels.length - 1; i >= 0; i--) {
       const l = this.labels[i];
       l.x += l.vx * dt;
-      l.y += l.vy * dt;
+      l.y = Math.max(l.minY, l.y + l.vy * dt);
       l.life -= dt;
       if (l.life <= 0) this.labels.splice(i, 1);
     }
