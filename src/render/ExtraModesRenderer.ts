@@ -131,13 +131,13 @@ export class ExtraModesRenderer {
       regBtn
     );
 
-    // 顶部双页签切换：【秘传真言字阁(7)】 vs 【护道法宝丹符(4)】
+    // 顶部双页签切换：【秘传真言字阁(7)】 vs 【护道法宝丹符(7)】
     const tabY = 100;
     const tabGap = 8;
     const tabW = (w - 32 - tabGap) / 2;
     const shopTabs: Array<{ id: 'secret_chars' | 'items'; label: string }> = [
       { id: 'secret_chars', label: '秘传真言字阁 (7)' },
-      { id: 'items', label: '护道法宝丹符 (4)' }
+      { id: 'items', label: `护道法宝丹符 (${SHOP_ITEMS.length})` }
     ];
     shopTabs.forEach((t, idx) => {
       const tx = 16 + idx * (tabW + tabGap);
@@ -259,29 +259,32 @@ export class ExtraModesRenderer {
       }
     });
 
-    // 4 件全模式通用核心法宝商品卡
-    const startY = giftY + giftH + 10;
-    const availH = h - startY - 14;
-    const cardH = Math.min(112, Math.floor((availH - 26) / 4));
+    // 7 件全模式通用核心法宝与高阶奇珍商品卡（紧凑自适应布局，支持境界解锁提示）
+    const startY = giftY + giftH + 8;
+    const availH = h - startY - 10;
+    const gap = 5;
+    const cardH = Math.min(72, Math.floor((availH - gap * (SHOP_ITEMS.length - 1)) / SHOP_ITEMS.length));
 
     SHOP_ITEMS.forEach((item, idx) => {
-      const cy = startY + idx * (cardH + 8);
+      const cy = startY + idx * (cardH + gap);
       const owned =
         item.id === 'item_brush'
           ? this.save.data.bonusBrushPool
           : this.save.data.shopItems[item.id] ?? 0;
+      const reqRealm = item.unlockRealmIndex ?? 0;
+      const realmMet = this.save.data.realmIndex >= reqRealm;
       const isFull = owned >= item.maxStack;
-      const canBuy = !isFull && this.save.data.cultivation >= item.costCultivation;
+      const canBuy = realmMet && !isFull && this.save.data.cultivation >= item.costCultivation;
 
-      drawRoundedRect(ctx, 16, cy, w - 32, cardH, 12);
-      ctx.fillStyle = 'rgba(250, 246, 238, 0.95)';
+      drawRoundedRect(ctx, 14, cy, w - 28, cardH, 10);
+      ctx.fillStyle = realmMet ? 'rgba(250, 246, 238, 0.96)' : 'rgba(235, 226, 211, 0.85)';
       ctx.fill();
       ctx.strokeStyle = canBuy ? PALETTE.gold : PALETTE.boardLine;
-      ctx.lineWidth = 1.4;
+      ctx.lineWidth = canBuy ? 1.5 : 1.1;
       ctx.stroke();
 
-      const iconSz = Math.min(52, cardH - 22);
-      const ix = 26;
+      const iconSz = Math.min(44, cardH - 12);
+      const ix = 22;
       const iy = cy + (cardH - iconSz) / 2;
       if (item.id === 'item_brush') {
         const bImg = this.assets.get('spirit_brush');
@@ -292,38 +295,46 @@ export class ExtraModesRenderer {
             ? 'lei'
             : item.id === 'item_dao_seed'
               ? 'wildcard_dao'
-              : 'dun';
-        const surf = this.tileCache.getTileSurface(charKey, 5, iconSz);
+              : item.id === 'item_unlock_grid'
+                ? 'zhen'
+                : item.id === 'item_ascend_stone'
+                  ? 'xing'
+                  : item.id === 'item_extra_aegis'
+                    ? 'sheng'
+                    : 'dun';
+        const surf = this.tileCache.getTileSurface(charKey, reqRealm >= 10 ? 8 : reqRealm >= 2 ? 6 : 5, iconSz);
         ctx.drawImage(surf, ix, iy, iconSz, iconSz);
       }
 
-      const btnW = 86;
-      const btnH = 38;
-      const bx = w - 26 - btnW;
+      const btnW = 84;
+      const btnH = Math.min(34, cardH - 14);
+      const bx = w - 22 - btnW;
       const by = cy + (cardH - btnH) / 2;
-      const tx = ix + iconSz + 10;
-      const maxTextW = bx - tx - 10;
+      const tx = ix + iconSz + 8;
+      const maxTextW = bx - tx - 8;
 
       ctx.textAlign = 'left';
-      ctx.font = `bold 13.5px ${SERIF_FONT}`;
+      ctx.textBaseline = 'middle';
+      ctx.font = `bold 12px ${SERIF_FONT}`;
       ctx.fillStyle = PALETTE.inkChar;
       ctx.fillText(
-        `${item.name}（持有 ${owned}/${item.maxStack}）`,
+        `${item.name} (${owned}/${item.maxStack}) · ${item.usageTag}`,
         tx,
-        cy + cardH * 0.25,
+        cy + cardH * 0.32,
         maxTextW
       );
 
-      ctx.font = `bold 11px ${SERIF_FONT}`;
-      ctx.fillStyle = PALETTE.cinnabar;
-      ctx.fillText(item.usageTag, tx, cy + cardH * 0.48, maxTextW);
+      ctx.font = `10px ${SERIF_FONT}`;
+      ctx.fillStyle = realmMet ? PALETTE.inkMuted : PALETTE.cinnabarDark;
+      ctx.fillText(
+        realmMet ? item.desc : `🔒 需突破至【${getRealmStage(reqRealm).badge}】境开启兑换 · ${item.desc}`,
+        tx,
+        cy + cardH * 0.7,
+        maxTextW
+      );
 
-      ctx.font = `10.5px ${SERIF_FONT}`;
-      ctx.fillStyle = PALETTE.inkMuted;
-      this.drawClampedTwoLines(ctx, item.desc, tx, cy + cardH * 0.69, maxTextW, 13);
-
-      drawRoundedRect(ctx, bx, by, btnW, btnH, 10);
-      ctx.fillStyle = isFull
+      drawRoundedRect(ctx, bx, by, btnW, btnH, 8);
+      ctx.fillStyle = !realmMet || isFull
         ? PALETTE.boardSlotLocked
         : canBuy
           ? PALETTE.cinnabar
@@ -333,20 +344,23 @@ export class ExtraModesRenderer {
       ctx.stroke();
 
       ctx.textAlign = 'center';
-      ctx.font = `bold 12px ${SERIF_FONT}`;
+      ctx.font = `bold 11px ${SERIF_FONT}`;
       ctx.fillStyle = canBuy ? '#FAF6EE' : PALETTE.inkChar;
-      ctx.fillText(
-        isFull ? '已满匣' : `${item.costCultivation} 修为`,
-        bx + btnW / 2,
-        by + btnH / 2,
-        btnW - 8
-      );
+      const btnText = !realmMet
+        ? `${getRealmStage(reqRealm).badge}境开`
+        : isFull
+          ? '已满匣'
+          : `${formatCompactNum(item.costCultivation)}修为`;
+      ctx.fillText(btnText, bx + btnW / 2, by + btnH / 2, btnW - 6);
 
       regBtn(`buy_${item.id}`, bx, by, btnW, btnH, () => {
         const res = this.save.buyShopItem(item.id);
         if (res === 'ok') {
           this.sound.playMerge(false);
           this.showToast(`购入【${item.name}】×1！`);
+        } else if (res === 'locked_realm') {
+          this.sound.playClick();
+          this.showToast(`突破至【${getRealmStage(reqRealm).badge}】境即可解锁【${item.name}】！`);
         } else if (res === 'max_stack') {
           this.showToast('该法宝储物匣已达上限');
         } else {
@@ -1182,31 +1196,32 @@ export class ExtraModesRenderer {
     h: number,
     regBtn: RegisterBtnFn
   ): void {
-    const gap = 4;
-    // 4 枚高价值战术按钮：[本尊境界仙术] [战场机关技] [合凡] [神雷符 / 仙鹤赐灵]
-    const w1 = Math.floor(w * 0.31);
-    const w2 = Math.floor(w * 0.28);
-    const w3 = Math.floor(w * 0.18);
-    const w4 = w - w1 - w2 - w3 - gap * 3;
+    const gap = 3;
+    // 5 枚紧凑战术按钮：[本尊仙术] [战场机关] [🔥淬阵Lv.X] [合凡] [神石/神雷/赐灵]
+    const w1 = Math.floor(w * 0.25);
+    const w2 = Math.floor(w * 0.22);
+    const w3 = Math.floor(w * 0.22);
+    const w4 = Math.floor(w * 0.13);
+    const w5 = w - w1 - w2 - w3 - w4 - gap * 4;
 
     // 1. 本尊境界主动仙术按钮
     const avReady = this.pvp.avatarSkillCd <= 0;
-    drawRoundedRect(ctx, x, y, w1, h, 8);
+    drawRoundedRect(ctx, x, y, w1, h, 7);
     ctx.fillStyle = avReady ? PALETTE.cinnabar : PALETTE.boardSlotBg;
     ctx.fill();
     ctx.strokeStyle = avReady ? PALETTE.goldBright : PALETTE.boardLine;
     ctx.stroke();
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.font = `bold 10.5px ${SERIF_FONT}`;
+    ctx.font = `bold 10px ${SERIF_FONT}`;
     ctx.fillStyle = avReady ? '#FAF6EE' : PALETTE.inkMuted;
     ctx.fillText(
       avReady
-        ? `⚡本尊·${this.pvp.avatarPower.activeName}`
+        ? `⚡${this.pvp.avatarPower.activeName}`
         : `${this.pvp.avatarPower.activeName}(${Math.ceil(this.pvp.avatarSkillCd)}s)`,
       x + w1 / 2,
       y + h / 2,
-      w1 - 6
+      w1 - 4
     );
     regBtn('pvp_cast_avatar', x, y, w1, h, () => {
       if (this.pvp.castAvatarSkill()) {
@@ -1220,12 +1235,12 @@ export class ExtraModesRenderer {
     // 2. 当前古战场专属机关特技
     const x2 = x + w1 + gap;
     const trReady = this.pvp.terrainSkillCd <= 0;
-    drawRoundedRect(ctx, x2, y, w2, h, 8);
+    drawRoundedRect(ctx, x2, y, w2, h, 7);
     ctx.fillStyle = trReady ? this.pvp.arenaConfig.accentColor : PALETTE.boardSlotBg;
     ctx.fill();
     ctx.strokeStyle = PALETTE.boardLine;
     ctx.stroke();
-    ctx.font = `bold 10.5px ${SERIF_FONT}`;
+    ctx.font = `bold 10px ${SERIF_FONT}`;
     ctx.fillStyle = trReady ? '#FAF6EE' : PALETTE.inkMuted;
     ctx.fillText(
       trReady
@@ -1233,7 +1248,7 @@ export class ExtraModesRenderer {
         : `${this.pvp.arenaConfig.terrainSkillName}(${Math.ceil(this.pvp.terrainSkillCd)}s)`,
       x2 + w2 / 2,
       y + h / 2,
-      w2 - 6
+      w2 - 4
     );
     regBtn('pvp_cast_terrain', x2, y, w2, h, () => {
       if (!this.pvp.castTerrainSkill()) {
@@ -1242,49 +1257,88 @@ export class ExtraModesRenderer {
       }
     });
 
-    // 3. 一键合凡
+    // 3. 灵石淬阵（无限消耗溢出灵石提升全军伤害！）
     const x3 = x2 + w2 + gap;
-    drawRoundedRect(ctx, x3, y, w3, h, 8);
+    const tpCost = this.pvp.getTemperCost();
+    const canTp = this.pvp.spiritStones >= tpCost;
+    drawRoundedRect(ctx, x3, y, w3, h, 7);
+    ctx.fillStyle = canTp ? '#C83E37' : PALETTE.boardSlotBg;
+    ctx.fill();
+    ctx.strokeStyle = canTp ? PALETTE.goldBright : PALETTE.boardLine;
+    ctx.stroke();
+    ctx.font = `bold 9.5px ${SERIF_FONT}`;
+    ctx.fillStyle = canTp ? '#FAF6EE' : PALETTE.inkMuted;
+    ctx.fillText(
+      `🔥淬${this.pvp.temperLevel}(${formatCompactNum(tpCost)})`,
+      x3 + w3 / 2,
+      y + h / 2,
+      w3 - 4
+    );
+    regBtn('pvp_temper', x3, y, w3, h, () => {
+      if (!this.pvp.temperArrayWithSpirit()) {
+        this.sound.playClick();
+        this.showToast(`灵石淬阵需 ${formatCompactNum(tpCost)} 灵石：永久提升派兵战力+18%并叠盾！`);
+      }
+    });
+
+    // 4. 一键合凡
+    const x4 = x3 + w3 + gap;
+    drawRoundedRect(ctx, x4, y, w4, h, 7);
     ctx.fillStyle = PALETTE.boardSlotBg;
     ctx.fill();
     ctx.strokeStyle = PALETTE.boardLine;
     ctx.stroke();
-    ctx.font = `bold 10.5px ${SERIF_FONT}`;
+    ctx.font = `bold 10px ${SERIF_FONT}`;
     ctx.fillStyle = PALETTE.inkChar;
-    ctx.fillText('合凡', x3 + w3 / 2, y + h / 2);
-    regBtn('pvp_auto_merge', x3, y, w3, h, () => {
+    ctx.fillText('合凡', x4 + w4 / 2, y + h / 2, w4 - 2);
+    regBtn('pvp_auto_merge', x4, y, w4, h, () => {
       const n = this.pvp.triggerAutoMerge();
       this.showToast(n > 0 ? `已合并 ${n} 对凡字` : '暂无可安全合并的凡字');
     });
 
-    // 4. 神雷符 或 仙鹤赐灵福利（不挡画面，需要灵石时点一下领福利！）
-    const x4 = x3 + w3 + gap;
+    // 5. 升阶神石 / 神雷符 / 仙鹤赐灵福利
+    const x5 = x4 + w4 + gap;
+    const stoneCnt = this.save.getAscendStoneCount();
     const talismanCnt = this.save.getThunderTalismanCount();
-    if (talismanCnt > 0) {
-      drawRoundedRect(ctx, x4, y, w4, h, 8);
+    if (stoneCnt > 0) {
+      drawRoundedRect(ctx, x5, y, w5, h, 7);
+      ctx.fillStyle = '#FEF3C7';
+      ctx.fill();
+      ctx.strokeStyle = '#D97706';
+      ctx.stroke();
+      ctx.font = `bold 9.5px ${SERIF_FONT}`;
+      ctx.fillStyle = '#92400E';
+      ctx.fillText(`神石×${stoneCnt}`, x5 + w5 / 2, y + h / 2, w5 - 2);
+      regBtn('pvp_ascend_stone', x5, y, w5, h, () => {
+        if (!this.pvp.useAscendStone()) {
+          this.showToast('当前无可继续升阶的字块');
+        }
+      });
+    } else if (talismanCnt > 0) {
+      drawRoundedRect(ctx, x5, y, w5, h, 7);
       ctx.fillStyle = '#EFE7FE';
       ctx.fill();
       ctx.strokeStyle = '#7C3AED';
       ctx.stroke();
-      ctx.font = `bold 10px ${SERIF_FONT}`;
+      ctx.font = `bold 9.5px ${SERIF_FONT}`;
       ctx.fillStyle = '#6D28D9';
-      ctx.fillText(`神雷×${talismanCnt}`, x4 + w4 / 2, y + h / 2, w4 - 4);
-      regBtn('pvp_thunder_tal', x4, y, w4, h, () => {
+      ctx.fillText(`雷×${talismanCnt}`, x5 + w5 / 2, y + h / 2, w5 - 2);
+      regBtn('pvp_thunder_tal', x5, y, w5, h, () => {
         this.pvp.castThunderTalisman();
       });
     } else {
       const canSupply =
         !this.pvp.supplyUsedInRun &&
         (this.adManager.isEnabled() || this.save.getRemainingSupplyWelfare() > 0);
-      drawRoundedRect(ctx, x4, y, w4, h, 8);
+      drawRoundedRect(ctx, x5, y, w5, h, 7);
       ctx.fillStyle = canSupply ? '#FEF9E7' : PALETTE.boardSlotLocked;
       ctx.fill();
       ctx.strokeStyle = canSupply ? PALETTE.gold : PALETTE.boardLine;
       ctx.stroke();
-      ctx.font = `bold 10px ${SERIF_FONT}`;
+      ctx.font = `bold 9.5px ${SERIF_FONT}`;
       ctx.fillStyle = canSupply ? '#9A6B16' : PALETTE.inkSubtle;
-      ctx.fillText(canSupply ? '🎁赐灵' : '已赐灵', x4 + w4 / 2, y + h / 2, w4 - 4);
-      regBtn('pvp_welfare_supply', x4, y, w4, h, async () => {
+      ctx.fillText(canSupply ? '🎁赐灵' : '已赐灵', x5 + w5 / 2, y + h / 2, w5 - 2);
+      regBtn('pvp_welfare_supply', x5, y, w5, h, async () => {
         if (!canSupply) {
           this.showToast('本局仙鹤补给已领，可前往万宝仙阁备置神雷符');
           return;
@@ -1493,24 +1547,51 @@ export class ExtraModesRenderer {
     ctx.stroke();
 
     ctx.textAlign = 'left';
-    ctx.font = `bold 10px ${SERIF_FONT}`;
+    ctx.font = `bold 9.5px ${SERIF_FONT}`;
     ctx.fillStyle = this.taihuang.bossWarningText ? PALETTE.cinnabar : PALETTE.inkMuted;
     ctx.fillText(
-      this.taihuang.bossWarningText || '提示：将【剑/盾/炼/道】置弯道可截停妖兽顺劈，远程置高台施法！',
-      18,
+      this.taihuang.bossWarningText || '提示：近战置弯道截停顺劈，远程置高台施法！',
+      16,
       warnY + warnBarH / 2,
-      w - 162
+      w - 208
     );
 
-    // 右侧快捷：[合凡] + [神雷符 / 🎁赐灵]
-    this.drawMiniTopBtn(ctx, w - 138, warnY + 2, 56, warnBarH - 4, '一键合凡', () => {
+    // 右侧快捷：[🔥淬阵Lv.X] + [合凡] + [神石 / 雷符 / 🎁赐灵]
+    const tpCost = this.taihuang.getTemperCost();
+    const canTp = this.taihuang.spiritStones >= tpCost;
+    this.drawMiniTopBtn(
+      ctx,
+      w - 188,
+      warnY + 2,
+      74,
+      warnBarH - 4,
+      `🔥淬${this.taihuang.temperLevel}(${formatCompactNum(tpCost)})`,
+      () => {
+        if (!this.taihuang.temperArrayWithSpirit()) {
+          this.sound.playClick();
+          this.showToast(`灵石淬阵需 ${formatCompactNum(tpCost)} 灵石：全阵永久伤+18%并修复山门盾！`);
+        }
+      },
+      'th_temper',
+      regBtn,
+      canTp
+    );
+
+    this.drawMiniTopBtn(ctx, w - 110, warnY + 2, 42, warnBarH - 4, '合凡', () => {
       const n = this.taihuang.autoMergeTier1();
       this.showToast(n > 0 ? `已合并 ${n} 对凡品修士` : '暂无可安全合并的凡品');
     }, 'th_auto_merge', regBtn);
 
+    const stoneCnt = this.save.getAscendStoneCount();
     const talCnt = this.save.getThunderTalismanCount();
-    if (talCnt > 0) {
-      this.drawMiniTopBtn(ctx, w - 78, warnY + 2, 64, warnBarH - 4, `⚡雷符×${talCnt}`, () => {
+    if (stoneCnt > 0) {
+      this.drawMiniTopBtn(ctx, w - 64, warnY + 2, 52, warnBarH - 4, `神石×${stoneCnt}`, () => {
+        if (!this.taihuang.useAscendStone()) {
+          this.showToast('暂无可升阶阵台');
+        }
+      }, 'th_ascend_stone', regBtn, true);
+    } else if (talCnt > 0) {
+      this.drawMiniTopBtn(ctx, w - 64, warnY + 2, 52, warnBarH - 4, `⚡雷×${talCnt}`, () => {
         this.taihuang.castThunderTalisman();
       }, 'th_thunder', regBtn, true);
     } else {
@@ -1519,11 +1600,11 @@ export class ExtraModesRenderer {
         (this.adManager.isEnabled() || this.save.getRemainingSupplyWelfare() > 0);
       this.drawMiniTopBtn(
         ctx,
-        w - 78,
+        w - 64,
         warnY + 2,
-        64,
+        52,
         warnBarH - 4,
-        canSup ? '🎁仙鹤赐灵' : '已赐灵',
+        canSup ? '🎁赐灵' : '已赐灵',
         async () => {
           if (!canSup) {
             this.showToast('本局仙鹤赐灵已用，可在万宝仙阁兑换神雷符');
@@ -1765,7 +1846,7 @@ export class ExtraModesRenderer {
 
       const t = pad.tile;
       const cfg = ALL_CHARS_MAP[t.charKey];
-      const tierStyle = TIER_STYLES[Math.min(6, t.tier)];
+      const tierStyle = TIER_STYLES[Math.min(9, t.tier)] ?? TIER_STYLES[6];
       const figKey = getCharFigurineKey(t.charKey);
       const figImg = this.assets.get(figKey);
 
@@ -1793,7 +1874,7 @@ export class ExtraModesRenderer {
       if (pad.stunDebuffTimer > 0) {
         ctx.font = `bold 9px ${SERIF_FONT}`;
         ctx.fillStyle = '#C83E37';
-        ctx.fillText('震晕!', px, py - 24);
+        ctx.fillText((t.sealedTimer ?? 0) > 0 ? '剑封!' : '震晕!', px, py - 24);
       }
     }
 

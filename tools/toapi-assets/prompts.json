@@ -225,6 +225,30 @@
       "targetSize": [200, 220],
       "size": "1:1",
       "prompt": "Stylized 3D carved celadon-jade, dark timber, and antique bronze miniature Chinese xianxia sect defense flying-sword pagoda watchtower, 35-degree isometric tower-defense building view, upturned Song-dynasty tile eaves, glowing golden giant spirit sword suspended vertically above the roof spire, compact symmetrical architecture, matte mineral pigment finish, strictly isolated on a flat uniform pure chroma-key green (#00FF00) background, NO ground base, NO drop shadow, NO neon, STRICT RULE: NO text, NO Chinese characters, NO watermark"
+    },
+    {
+      "rawFile": "raw_boss_kunpeng.png",
+      "outFile": "boss_kunpeng.png",
+      "kind": "cutout",
+      "targetSize": [240, 240],
+      "size": "1:1",
+      "prompt": "Flat Chinese Song-dynasty gongbi fine-line mineral pigment illustration of a colossal mythical Kunpeng winged leviathan roc demon sovereign from Shan-Hai-Jing, sweeping indigo-slate and antique gold armored feathers, fierce golden avian-dragon head with bronze crown, swirling gale wind clouds around wings, symmetrical front-facing boss portrait, crisp traditional ink brush outline (#1F1B18), museum-grade Chinese mythological mineral gouache, strictly isolated on a flat uniform pure chroma-key green (#00FF00) background, NO floor, NO cast shadow, NO 3D plastic, STRICT RULE: NO text, NO Chinese characters, NO watermark"
+    },
+    {
+      "rawFile": "raw_boss_sword_emp.png",
+      "outFile": "boss_sword_emp.png",
+      "kind": "cutout",
+      "targetSize": [240, 240],
+      "size": "1:1",
+      "prompt": "Flat Chinese Song-dynasty gongbi fine-line mineral pigment illustration of a fallen Immortal Ziwei Sword Emperor boss, majestic stern warrior sovereign in dark obsidian-slate and matte antique gold war armor, ring of sixcrimson-and-gold ancient executioner greatswords floating behind shoulders, symmetrical front-facing boss portrait, crisp traditional ink brush outline (#1F1B18), museum-grade Chinese mythological mineral gouache, strictly isolated on a flat uniform pure chroma-key green (#00FF00) background, NO floor, NO cast shadow, NO 3D plastic, STRICT RULE: NO text, NO Chinese characters, NO watermark"
+    },
+    {
+      "rawFile": "raw_boss_chaos1500.png",
+      "outFile": "boss_chaos1500.png",
+      "kind": "cutout",
+      "targetSize": [256, 256],
+      "size": "1:1",
+      "prompt": "Flat Chinese Song-dynasty gongbi fine-line mineral pigment illustration of the supreme Primordial Hongmeng Heavenly Dao Demon Ancestor final boss, six-armed sovereign deity silhouette in imperial dark-purple, vermilion cinnabar, and radiant matte gold robes, sacred five-element cosmic wheel halo behind head, awe-inspiring mythological final boss portrait, crisp traditional ink brush outline (#1F1B18), museum-grade mineral gouache, strictly isolated on a flat uniform pure chroma-key green (#00FF00) background, NO floor, NO cast shadow, NO 3D plastic, STRICT RULE: NO text, NO Chinese characters, NO watermark"
     }
   ]
 }

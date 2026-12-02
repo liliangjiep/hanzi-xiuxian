@@ -47,8 +47,8 @@ export const IDIOMS: IdiomConfig[] = [
     atkScalePercent: 260,
     flatBaseDmg: 120,
     cooldownSec: 15,
-    counterTip: '【天雷财运】直得220灵石+随机2字免费升1级，落雷克制【冰】系+50%',
-    desc: '直得 220 灵石 + 随机2枚低阶字升1级，并降下 260%全队总攻必中财运天雷！',
+    counterTip: '【天雷财运】直得(220+波次×18)灵石+随机2字升1级，落雷克制【冰】系+50%',
+    desc: '直得高额灵石 + 随机2枚低阶字升1级，并降下 320%全队总攻必中财运天雷！',
     accentColor: '#D97706'
   }
 ];

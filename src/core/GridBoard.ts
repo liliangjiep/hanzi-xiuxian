@@ -139,7 +139,7 @@ export class GridBoard {
           dropSpiritBonus += 0.45;
           extraProduceAdd += 0.65;
         } else if (nb?.tile?.charKey === 'sheng') {
-          dmgBonus += 0.35 + (nb.tile.tier - 1) * 0.06;
+          dmgBonus += (0.35 + (nb.tile.tier - 1) * 0.06) * relicMult;
         }
       }
     }

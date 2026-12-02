@@ -30,6 +30,7 @@ export interface PlayerSaveData {
   bestTaihuangWave: number; // 模式三历史最高通关记录
   selectedArenaId: PvpArenaId; // 个人对战当前选择的修仙古战场
   selectedDifficulty: number; // 0..4 五阶秘境难度
+  regionCode: string; // 天骄排行榜所属九州地域代号（免定位权限，玩家可自由切换）
   dailyBestMap: Record<string, number>;
   lastDailyLoginRewardDate: string;
   signTotalDays: number;
@@ -104,6 +105,7 @@ const DEFAULT_SAVE: PlayerSaveData = {
   bestTaihuangWave: 0,
   selectedArenaId: 'qingyun',
   selectedDifficulty: 0,
+  regionCode: 'lingnan',
   dailyBestMap: {},
   lastDailyLoginRewardDate: '',
   signTotalDays: 0,
@@ -113,7 +115,10 @@ const DEFAULT_SAVE: PlayerSaveData = {
     item_brush: 0,
     item_thunder_talisman: 1,
     item_dao_seed: 0,
-    item_furnace_pill: 0
+    item_furnace_pill: 0,
+    item_unlock_grid: 0,
+    item_ascend_stone: 0,
+    item_extra_aegis: 0
   },
   lastFreeShopGiftDate: '',
   welfareDateKey: '',
@@ -370,10 +375,14 @@ export class SaveSystem {
       updatedAt: this.data.updatedAt || Date.now(),
       summary: {
         bestWaveOverall: this.getHighestWaveOverall(),
+        endlessWave: Math.max(this.data.bestWave, this.data.bestEndlessWave),
+        taihuangWave: Math.max(this.data.bestTaihuangWave, this.data.taihuangStage - 1),
+        pvpWave: Math.max(0, this.data.pvpStage - 1),
         realmIndex: this.data.realmIndex,
         cultivation: this.data.cultivation,
         dailyWave: this.data.dailyBestMap[today] ?? 0,
-        dailyDateKey: today
+        dailyDateKey: today,
+        regionCode: this.data.regionCode || 'lingnan'
       }
     };
   }
@@ -667,9 +676,10 @@ export class SaveSystem {
     return newlyUnlocked;
   }
 
-  buyShopItem(itemId: ShopItemId): 'ok' | 'max_stack' | 'no_cultivation' {
+  buyShopItem(itemId: ShopItemId): 'ok' | 'locked_realm' | 'max_stack' | 'no_cultivation' {
     const cfg = SHOP_ITEMS.find((i) => i.id === itemId);
     if (!cfg) return 'max_stack';
+    if (this.data.realmIndex < (cfg.unlockRealmIndex ?? 0)) return 'locked_realm';
 
     const curCount =
       itemId === 'item_brush'
@@ -720,10 +730,17 @@ export class SaveSystem {
     return `仙尊秘匣开启！获 +${cult} 修为 +【紫霄神雷符×1】`;
   }
 
+  setRegionCode(code: string): void {
+    this.data.regionCode = code;
+    this.persist(true);
+  }
+
   consumePreRunShopBuffs(): {
     extraBrushes: number;
     hasDaoSeed: boolean;
     hasFurnacePill: boolean;
+    hasUnlockGrid: boolean;
+    extraAegis: number;
   } {
     let extraBrushes = 0;
     if (this.data.bonusBrushPool > 0) {
@@ -740,8 +757,30 @@ export class SaveSystem {
       this.data.shopItems.item_furnace_pill -= 1;
       hasFurnacePill = true;
     }
+    let hasUnlockGrid = false;
+    if ((this.data.shopItems.item_unlock_grid ?? 0) > 0) {
+      this.data.shopItems.item_unlock_grid -= 1;
+      hasUnlockGrid = true;
+    }
+    let extraAegis = 0;
+    if ((this.data.shopItems.item_extra_aegis ?? 0) > 0) {
+      this.data.shopItems.item_extra_aegis -= 1;
+      extraAegis = 1;
+    }
     this.persist();
-    return { extraBrushes, hasDaoSeed, hasFurnacePill };
+    return { extraBrushes, hasDaoSeed, hasFurnacePill, hasUnlockGrid, extraAegis };
+  }
+
+  consumeAscendStone(): boolean {
+    const cnt = this.data.shopItems.item_ascend_stone ?? 0;
+    if (cnt <= 0) return false;
+    this.data.shopItems.item_ascend_stone = cnt - 1;
+    this.persist();
+    return true;
+  }
+
+  getAscendStoneCount(): number {
+    return this.data.shopItems.item_ascend_stone ?? 0;
   }
 
   consumeThunderTalisman(): boolean {
@@ -929,9 +968,11 @@ export class SaveSystem {
   private syncCloudLeaderboard(): void {
     const today = SeededRng.getTodayKey();
     this.platform.reportCloudRank?.(
-      Math.max(this.data.bestWave, this.data.bestEndlessWave, this.data.bestTaihuangWave),
+      Math.max(this.data.bestWave, this.data.bestEndlessWave),
       this.data.realmIndex,
-      this.data.dailyBestMap[today] ?? 0
+      this.data.dailyBestMap[today] ?? 0,
+      Math.max(this.data.bestTaihuangWave, this.data.taihuangStage - 1),
+      Math.max(0, this.data.pvpStage - 1)
     );
   }
 

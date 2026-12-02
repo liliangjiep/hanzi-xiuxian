@@ -46,7 +46,7 @@ export const SECT_TALENTS: TalentDefinition[] = [
     baseCost: 30,
     costStep: 22,
     costCurvePow: 1.18,
-    shortDesc: '开局初始灵石 +12 / 级'
+    shortDesc: '开局灵石 +15/级，妖兽灵石赏金 +1.5%/级'
   },
   {
     id: 'hulu',
@@ -58,7 +58,7 @@ export const SECT_TALENTS: TalentDefinition[] = [
     baseCost: 30,
     costStep: 22,
     costCurvePow: 1.18,
-    shortDesc: '山门/丹炉最大血量 +20 / 级'
+    shortDesc: '山门/丹炉血量 +20 且最大生命 +2.5% / 级'
   },
   {
     id: 'zaohua',
@@ -170,7 +170,7 @@ export const SECT_TALENTS: TalentDefinition[] = [
     baseCost: 65,
     costStep: 42,
     costCurvePow: 1.22,
-    shortDesc: '八卦大阵护盾 +7%/级，过关回血 +3/级'
+    shortDesc: '八卦大阵护盾 +7%/级，过关回复 +2%最大血量'
   },
   {
     id: 'jindi',

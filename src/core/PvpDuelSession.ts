@@ -3,6 +3,7 @@ import { BALANCE_CONSTANTS } from '../config/featureFlags';
 import { ALL_CHARS_MAP, BASIC_CHARS, FUSION_RECIPES, getActiveDrawPool, getCharPanelAtk } from '../data/chars';
 import { ELEMENT_META, getElementCounterResult } from '../data/elements';
 import { getLitIdioms } from '../data/idioms';
+import { MAX_TILE_TIER } from '../data/palette';
 import {
   getPvpArenaConfig,
   getRivalSectProfile,
@@ -144,6 +145,11 @@ export class PvpDuelSession {
   public drawCount = 0;
   public meltProgress = 0;
   public brushCount = 1;
+  public temperLevel = 0; // 局内【灵石淬阵】无限成长等级
+  public soulHarvestStacks = 0; // 【魂】字本局噬魂增伤层数
+  public matchElapsedSec = 0; // 对局时长（满90秒触发【决战天威】全局增伤破盾防膀胱局！）
+  public isSuddenDeath = false;
+  public inspectedCell: BoardCell | null = null;
   public supplyUsedInRun = false;
   public speedScale: 1 | 2 = 1;
   public paused = false;
@@ -204,9 +210,14 @@ export class PvpDuelSession {
     const preBuffs = this.save.consumePreRunShopBuffs();
 
     this.playerBoard.reset();
-    // 主殿厚血设计，支撑前中后期完整攻防拉锯与老祖出关戏剧冲突！
-    const myMainHp = Math.round((260 + tal.hulu * 24 + myRealm.hpBonusFlat * 1.4) * 1.15);
-    this.playerFurnace.reset(myMainHp);
+    if (preBuffs.hasUnlockGrid) {
+      this.playerBoard.unlockNextCells(25);
+    }
+    // 主殿厚血设计（叠加护炉根百分比成长），支撑前中后期完整攻防拉锯与老祖出关戏剧冲突！
+    const myMainHp = Math.round(
+      (260 + tal.hulu * 24 + myRealm.hpBonusFlat * 1.4) * (1 + tal.hulu * 0.025) * 1.15
+    );
+    this.playerFurnace.reset(myMainHp, preBuffs.extraAegis);
     if (preBuffs.hasFurnacePill) {
       this.playerFurnace.addShield(Math.round(myMainHp * 0.55));
     }
@@ -290,10 +301,15 @@ export class PvpDuelSession {
       }
     ];
 
-    this.spiritStones = 145 + tal.juling * 12 + tal.ziqi * 15 + (this.avatarPower.tier >= 1 ? 15 : 0);
+    this.spiritStones = 145 + tal.juling * 15 + tal.ziqi * 15 + (this.avatarPower.tier >= 1 ? 15 : 0);
     this.drawCount = 0;
     this.meltProgress = 0;
     this.brushCount = 1 + Math.floor(tal.danhuo / 10) + preBuffs.extraBrushes;
+    this.temperLevel = 0;
+    this.soulHarvestStacks = 0;
+    this.matchElapsedSec = 0;
+    this.isSuddenDeath = false;
+    this.inspectedCell = null;
     this.supplyUsedInRun = false;
     this.speedScale = 1;
     this.paused = false;
@@ -360,6 +376,59 @@ export class PvpDuelSession {
 
   getCurrentDrawCost(): number {
     return Math.min(60, 20 + 2 * this.drawCount);
+  }
+
+  /** 获取当前【灵石淬阵】费用（后期溢出灵石转化为全军派兵战力与主殿金盾！） */
+  getTemperCost(): number {
+    return Math.round(220 * Math.pow(1.42, this.temperLevel));
+  }
+
+  temperArrayWithSpirit(): boolean {
+    if (this.ended || this.pendingRevivePrompt) return false;
+    const cost = this.getTemperCost();
+    if (this.spiritStones < cost) return false;
+    this.spiritStones -= cost;
+    this.temperLevel += 1;
+    if (!this.isSuddenDeath) {
+      this.playerFurnace.addShield(Math.round(this.playerFurnace.maxHp * 0.2));
+    }
+    this.sound.playMerge(true);
+    this.visualEvents.push({
+      kind: 'float_text',
+      x: 0.5,
+      y: 0.64,
+      text: `灵石淬阵 Lv.${this.temperLevel} · 弟子战力+${this.temperLevel * 18}%！`,
+      color: '#D97706'
+    });
+    return true;
+  }
+
+  /** 施放【鸿蒙升阶神石】：使棋盘最高阶（<Lv.9）字块直升 1 阶！ */
+  useAscendStone(): boolean {
+    if (this.ended) return false;
+    const candidates = this.playerBoard.cells
+      .filter((c) => c.tile && c.tile.tier < MAX_TILE_TIER)
+      .sort((a, b) => b.tile!.tier - a.tile!.tier);
+    if (candidates.length === 0) return false;
+    if (!this.save.consumeAscendStone()) return false;
+
+    const target =
+      this.inspectedCell?.tile && this.inspectedCell.tile.tier < MAX_TILE_TIER
+        ? this.inspectedCell
+        : candidates[0];
+    target.tile!.tier += 1;
+    target.tile!.mergeAnimTimer = 0.42;
+    this.inspectedCell = target;
+    this.sound.playUltimateChord();
+    const cfg = ALL_CHARS_MAP[target.tile!.charKey];
+    this.visualEvents.push({
+      kind: 'float_text',
+      x: 0.5,
+      y: 0.68,
+      text: `神石点化【${cfg?.hanzi ?? '字'}】直升 Lv.${target.tile!.tier}！`,
+      color: '#D97706'
+    });
+    return true;
   }
 
   summonPlayerTile(): boolean {
@@ -686,15 +755,24 @@ export class PvpDuelSession {
   castThunderTalisman(): boolean {
     if (this.ended || !this.save.consumeThunderTalisman()) return false;
     this.sound.playUltimateChord();
-    const dmg = 160 + this.stage * 48 + this.save.data.realmIndex * 95;
+    let boardAtk = 50;
+    for (const c of this.playerBoard.cells) {
+      if (c.tile && ALL_CHARS_MAP[c.tile.charKey]) {
+        boardAtk += getCharPanelAtk(c.tile.charKey, c.tile.tier);
+      }
+    }
+    const mult = 1 + getRealmStage(this.save.data.realmIndex).atkBonusRatio + this.temperLevel * 0.18;
     for (const f of this.fighters) {
       if (f.faction === 'enemy') {
-        f.hp -= dmg;
+        const pct = f.maxHp * (f.isBossBeast || f.isPatriarch ? 0.2 : 0.35);
+        f.hp -= Math.round(pct + boardAtk * mult * 1.8);
         f.stunTimer = 2.8;
         f.hitFlash = 0.15;
       }
     }
-    this.enemyFurnace.takeDamage(Math.round(dmg * 0.38));
+    this.enemyFurnace.takeDamage(
+      Math.round(this.enemyFurnace.maxHp * 0.15 + boardAtk * mult * 1.2)
+    );
     this.visualEvents.push({
       kind: 'idiom_cast',
       x: 0.5,
@@ -743,6 +821,22 @@ export class PvpDuelSession {
 
     this.playerFurnace.update(dt);
     this.enemyFurnace.update(dt);
+
+    // 90 秒【决战天威】机制：全局伤害每秒 +15% 且清空新生成护盾，彻底杜绝双肉盾无限膀胱死局！
+    this.matchElapsedSec += dt;
+    if (!this.isSuddenDeath && this.matchElapsedSec >= 90) {
+      this.isSuddenDeath = true;
+      this.playerFurnace.shield = 0;
+      this.enemyFurnace.shield = 0;
+      this.sound.playUltimateChord();
+      this.visualEvents.push({
+        kind: 'idiom_cast',
+        x: 0.5,
+        y: 0.45,
+        idiomName: '决战天威·破盾增伤！',
+        color: '#991B1B'
+      });
+    }
 
     if (this.avatarSkillCd > 0) this.avatarSkillCd = Math.max(0, this.avatarSkillCd - dt);
     if (this.terrainSkillCd > 0) this.terrainSkillCd = Math.max(0, this.terrainSkillCd - dt);
@@ -801,9 +895,9 @@ export class PvpDuelSession {
     // 2. 古战场天地环境法则周期触发
     this.updateArenaEnvironmentLaws(dt);
 
-    // 3. 双方【护山八卦大阵】周期套盾与回血
+    // 3. 双方【护山八卦大阵】周期套盾与回血（决战天威开启后禁止再叠盾）
     this.baguaPulseTimer -= dt;
-    if (this.baguaPulseTimer <= 0) {
+    if (this.baguaPulseTimer <= 0 && !this.isSuddenDeath) {
       this.baguaPulseTimer = 8.0;
       const zhenDunCount = this.playerBoard.cells.filter(
         (c) => c.tile && (c.tile.charKey === 'zhen' || c.tile.charKey === 'dun')
@@ -1104,12 +1198,16 @@ export class PvpDuelSession {
     });
     if (emptyIdx.length === 0) return false;
     const slot = this.rng.pick(emptyIdx);
-    const highChance = this.stage <= 15 ? 0.05 : Math.min(0.45, this.stage * 0.006);
-    const tier = this.rng.next() < highChance ? 2 : 1;
+    const baseStageTier = 1 + Math.min(4, Math.floor(this.stage / 320));
+    const highChance = this.stage <= 15 ? 0.05 : Math.min(0.55, this.stage * 0.005);
+    const tier = Math.min(MAX_TILE_TIER, baseStageTier + (this.rng.next() < highChance ? 1 : 0));
 
-    // 70% 概率抽取该门派擅长的本命字，展现鲜明门派流派特色！
+    // 72% 概率抽取该门派擅长的本命字，仙界高阶 AI 更会驱使镇派秘传神字！
+    const secretPool = ['zhan', 'du', 'xing', 'long', 'di', 'sheng', 'hun'];
     let charKey = this.rng.pick(BASIC_CHARS).key;
-    if (this.rng.next() < 0.72 && this.rivalProfile.favoredCharKeys.length > 0) {
+    if (this.stage > 140 && this.rng.next() < 0.28) {
+      charKey = this.rng.pick(secretPool);
+    } else if (this.rng.next() < 0.72 && this.rivalProfile.favoredCharKeys.length > 0) {
       const candidate = this.rng.pick(this.rivalProfile.favoredCharKeys);
       if (!candidate.startsWith('fusion_') || this.stage > 80) {
         charKey = candidate;
@@ -1131,12 +1229,24 @@ export class PvpDuelSession {
 
   private summonEnemyBossBeast(): void {
     const sprites: BossSpriteKey[] = ['boss_bear', 'boss_fox', 'boss_tortoise', 'boss_tiger'];
-    const sprite: BossSpriteKey =
-      this.stage % 100 === 0
-        ? 'boss_emperor100'
-        : this.stage % 50 === 0
-          ? 'boss_demon50'
-          : sprites[Math.floor(this.stage / 10) % sprites.length];
+    let sprite: BossSpriteKey;
+    if (this.stage % 100 === 0) {
+      sprite =
+        this.stage >= 800
+          ? 'boss_chaos1500'
+          : this.stage > 300
+            ? 'boss_sword_emp'
+            : 'boss_emperor100';
+    } else if (this.stage % 50 === 0) {
+      sprite =
+        this.stage > 750
+          ? 'boss_sword_emp'
+          : this.stage > 300
+            ? 'boss_kunpeng'
+            : 'boss_demon50';
+    } else {
+      sprite = sprites[Math.floor(this.stage / 10) % sprites.length];
+    }
 
     const hp = Math.round(this.enemyFurnace.maxHp * 0.45);
     this.fighters.push({
@@ -1183,7 +1293,12 @@ export class PvpDuelSession {
   private updateSpawnerBoard(dt: number): void {
     const tal = this.save.data.talents;
     const realm = getRealmStage(this.save.data.realmIndex);
-    const playerMult = 1 + realm.atkBonusRatio + tal.jianxin * 0.05;
+    const playerMult =
+      1 +
+      realm.atkBonusRatio +
+      tal.jianxin * 0.05 +
+      this.temperLevel * 0.18 +
+      this.soulHarvestStacks * 0.015;
 
     let activeJu = 0;
     for (const cell of this.playerBoard.cells) {
@@ -1252,10 +1367,19 @@ export class PvpDuelSession {
 
     const tal = this.save.data.talents;
     const isTankMelee = tile.charKey === 'dun' || tile.charKey === 'fusion_lian';
-    const isBladeMelee = tile.charKey === 'jian' || tile.charKey === 'wildcard_dao';
+    const isBladeMelee =
+      tile.charKey === 'jian' ||
+      tile.charKey === 'zhan' ||
+      tile.charKey === 'fusion_lu' ||
+      tile.charKey === 'wildcard_dao';
     const isMelee = isTankMelee || isBladeMelee;
+    const isSecretPower =
+      cfg.kind === 'fusion' ||
+      tile.charKey === 'long' ||
+      tile.charKey === 'di' ||
+      tile.charKey === 'sheng';
 
-    const tierScale = Math.pow(1.88, tile.tier - 1) * (cfg.kind === 'fusion' ? 1.85 : 1.0);
+    const tierScale = Math.pow(1.88, tile.tier - 1) * (isSecretPower ? 1.88 : 1.0);
     // 厚血慢推模型：前排重盾血量丰厚能顶几十刀，远程后排脆但法术猛！
     const baseHp = isTankMelee ? 260 : isMelee ? 175 : 96;
     const baseAtk = isTankMelee ? 15 : isMelee ? 23 : 27;
@@ -1424,8 +1548,11 @@ export class PvpDuelSession {
       if (this.arenaConfig.id === 'shushan' && f.element === 'metal') hasteMult += 0.2;
       if (f.slowTimer > 0) hasteMult *= 0.65;
 
-      // 计算古战场环境增伤
-      let arenaDmgMult = 1.0;
+      // 计算古战场与决战天威环境增伤
+      const suddenDeathMult = this.isSuddenDeath
+        ? 1 + Math.min(6.0, (this.matchElapsedSec - 90) * 0.15)
+        : 1.0;
+      let arenaDmgMult = suddenDeathMult;
       if (this.arenaConfig.id === 'lihuo' && f.element === 'fire') arenaDmgMult += 0.3;
       if (this.arenaConfig.id === 'jiuxiao' && f.element === 'thunder') arenaDmgMult += 0.35;
       if (this.arenaConfig.id === 'hongmeng' && f.element === this.activeElementCycle) {
@@ -1443,9 +1570,16 @@ export class PvpDuelSession {
               ? elemRes.mult + (f.faction === 'player' ? playerElemBonus : 0)
               : elemRes.mult;
 
+          // 【斩 / 戮】庚金斩魄：对生命低于 32% 的敌修造成 2.2 倍斩杀重击！
+          const execMult =
+            (f.charKey === 'zhan' || f.charKey === 'fusion_lu') &&
+            nearestEnemy.hp / nearestEnemy.maxHp <= 0.32
+              ? 2.2
+              : 1.0;
+
           const landed = this.dealDamageToFighter(
             nearestEnemy,
-            f.atk * arenaDmgMult * elemMult,
+            f.atk * arenaDmgMult * elemMult * execMult,
             f.element,
             f.critRate,
             f.critMult,
@@ -1454,14 +1588,29 @@ export class PvpDuelSession {
           );
 
           if (landed) {
-            if (f.element === 'ice') {
-              nearestEnemy.slowTimer = 2.4;
+            if (f.charKey === 'sheng') {
+              // 【圣】鸿蒙圣君：每次出手为同路友军回复 12% 生命！
+              for (const ally of this.fighters) {
+                if (ally.faction === f.faction && Math.abs(ally.y - f.y) <= 0.16) {
+                  ally.hp = Math.min(ally.maxHp, ally.hp + Math.round(ally.maxHp * 0.12));
+                }
+              }
+            }
+            if (f.charKey === 'du') {
+              nearestEnemy.slowTimer = 2.0;
+              nearestEnemy.burnTimer = 3.2;
+              nearestEnemy.burnDps = Math.max(
+                nearestEnemy.burnDps,
+                Math.max(f.atk * 0.38, nearestEnemy.maxHp * 0.018)
+              );
+            } else if (f.element === 'ice') {
+              nearestEnemy.slowTimer = f.charKey === 'hun' ? 3.2 : 2.4;
               if (f.charKey === 'fusion_jie') {
                 nearestEnemy.freezeTimer = this.arenaConfig.id === 'beiming' ? 2.0 : 1.1;
               }
-            } else if (f.element === 'fire') {
-              nearestEnemy.burnTimer = 2.5;
-              nearestEnemy.burnDps = f.atk * 0.25;
+            } else if (f.element === 'fire' || f.charKey === 'fusion_lu') {
+              nearestEnemy.burnTimer = 2.8;
+              nearestEnemy.burnDps = f.atk * (f.charKey === 'long' ? 0.45 : 0.25);
             }
           }
 
@@ -1507,7 +1656,7 @@ export class PvpDuelSession {
           f.atkCd = f.atkInterval;
           f.castAnimTimer = 0.22;
           this.emitAttackVisual(f, 0.5, enemyFurnaceY);
-          const furnaceDmg = Math.max(4, Math.round(f.atk * 0.36));
+          const furnaceDmg = Math.max(4, Math.round(f.atk * 0.36 * suddenDeathMult));
           if (f.faction === 'player') {
             this.enemyFurnace.takeDamage(furnaceDmg);
           } else {
@@ -1550,7 +1699,17 @@ export class PvpDuelSession {
           continue;
         }
         if (unit.faction === 'enemy') {
-          this.spiritStones += unit.isBossBeast || unit.isPatriarch ? 85 : 6 + unit.tier * 3;
+          const julingMult = 1 + this.save.data.talents.juling * 0.015;
+          const rawBounty = unit.isBossBeast || unit.isPatriarch ? 85 : 6 + unit.tier * 3;
+          this.spiritStones += Math.round(rawBounty * julingMult);
+          if (
+            this.soulHarvestStacks < 120 &&
+            this.playerBoard.cells.some(
+              (c) => c.tile?.charKey === 'hun' || c.tile?.charKey === 'fusion_lu'
+            )
+          ) {
+            this.soulHarvestStacks += 1;
+          }
         } else {
           this.aiSpirit += 6 + unit.tier * 2;
         }

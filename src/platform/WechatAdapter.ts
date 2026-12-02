@@ -160,12 +160,20 @@ export class WechatAdapter implements IPlatformAdapter {
     }
   }
 
-  reportCloudRank(endlessWave: number, realmIndex: number, dailyWave: number): void {
+  reportCloudRank(
+    endlessWave: number,
+    realmIndex: number,
+    dailyWave: number,
+    taihuangWave = 0,
+    pvpWave = 0
+  ): void {
     if (typeof wx === 'undefined' || !wx.setUserCloudStorage) return;
     try {
       wx.setUserCloudStorage({
         KVDataList: [
           { key: 'endless_wave', value: String(endlessWave) },
+          { key: 'taihuang_wave', value: String(taihuangWave) },
+          { key: 'pvp_wave', value: String(pvpWave) },
           { key: 'realm_index', value: String(realmIndex) },
           { key: 'daily_wave', value: String(dailyWave) }
         ]
@@ -320,11 +328,12 @@ export class WechatAdapter implements IPlatformAdapter {
   }
 
   async fetchCloudPeers(
-    tab: 'endless' | 'realm' | 'daily',
-    todayKey: string
+    tab: 'endless' | 'taihuang' | 'pvp' | 'realm' | 'daily',
+    todayKey: string,
+    regionCode?: string
   ): Promise<CloudRankPeer[]> {
     if (!this.cloudReady) return [];
-    // 全服榜单跨用户查询需通过云函数进行（保护玩家私密存档字段不暴露给其他客户端）
+    // 全服/地区榜单跨用户查询需通过云函数进行（保护玩家私密存档字段不暴露给其他客户端）
     if (this.cloudFnAvailable === false || typeof wx.cloud?.callFunction !== 'function') {
       return [];
     }
@@ -334,7 +343,8 @@ export class WechatAdapter implements IPlatformAdapter {
         data: {
           action: 'leaderboard',
           tab,
-          todayKey
+          todayKey,
+          regionCode
         }
       });
       if (res?.result?.ok && Array.isArray(res.result.peers)) {

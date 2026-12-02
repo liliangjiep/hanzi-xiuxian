@@ -44,7 +44,10 @@ export type BossSpriteKey =
   | 'boss_tortoise'
   | 'boss_tiger'
   | 'boss_demon50'
-  | 'boss_emperor100';
+  | 'boss_emperor100'
+  | 'boss_kunpeng'
+  | 'boss_sword_emp'
+  | 'boss_chaos1500';
 
 export type BossRank = 'none' | 'mini' | 'major50' | 'final100';
 
@@ -95,11 +98,12 @@ export interface IdiomConfig {
 export interface TileInstance {
   uid: string;
   charKey: string;
-  tier: number; // 1..6 (Lv.1 ~ Lv.6)
+  tier: number; // 1..9 (Lv.1 凡品 ~ Lv.9 鸿蒙神品)
   attackCooldown: number;
   produceTimer: number;
   mergeAnimTimer: number;
   blessSpeedBonus: number;
+  sealedTimer?: number; // 受仙界Boss【紫微堕仙剑帝】剑气封印短暂休眠计时
 }
 
 export interface BoardCell {
@@ -213,6 +217,7 @@ export interface RelicConfig {
   desc: string;
   rarity: '灵' | '玄' | '仙';
   instantEffect?: boolean;
+  stackable?: boolean; // 支持1500关长线重复叠加选取，永不枯竭
 }
 
 export interface BattleSnapshot {

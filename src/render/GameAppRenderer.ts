@@ -18,9 +18,16 @@ import {
 } from '../data/chars';
 import { ELEMENT_META, getWeaknessHint } from '../data/elements';
 import { IDIOMS } from '../data/idioms';
-import { buildLeaderboard, LeaderboardTab } from '../data/leaderboard';
+import {
+  buildLeaderboard,
+  getRegionOption,
+  LeaderboardScope,
+  LeaderboardTab,
+  REGIONS
+} from '../data/leaderboard';
 import { formatCompactNum, PALETTE, TIER_STYLES } from '../data/palette';
 import { getPvpArenaConfig } from '../data/pvpArenas';
+import { SHOP_ITEMS } from '../data/shop';
 import {
   getRealmAvatarPower,
   getRealmStage,
@@ -29,6 +36,7 @@ import {
   SEVEN_DAY_REWARDS,
   TalentCategory
 } from '../data/talents';
+import { CODEX_BOSS_ROSTER } from '../data/waves';
 import { AdManager } from '../platform/AdManager';
 import { CloudRankPeer, IPlatformAdapter } from '../platform/IPlatformAdapter';
 import { AssetLoader } from './AssetLoader';
@@ -61,12 +69,9 @@ export class GameAppRenderer {
   private talentTab: TalentCategory = 'root';
   private realmEraTab: RealmEraTab = 'mortal';
   private rankTab: LeaderboardTab = 'endless';
+  private rankScope: LeaderboardScope = 'national';
   private useChapterSkip = true;
-  private cloudPeersCache: Record<LeaderboardTab, CloudRankPeer[]> = {
-    endless: [],
-    realm: [],
-    daily: []
-  };
+  private cloudPeersCache: Record<string, CloudRankPeer[]> = {};
 
   // 布局缓存（战斗页）
   private arenaRect = { x: 0, y: 0, w: 375, h: 200 };
@@ -136,14 +141,16 @@ export class GameAppRenderer {
     this.toastTimer = duration;
   }
 
-  private refreshCloudPeers(tab: LeaderboardTab): void {
-    if (!this.platform.fetchCloudPeers) return;
+  private refreshCloudPeers(tab: LeaderboardTab, scope = this.rankScope): void {
+    if (!this.platform.fetchCloudPeers || scope === 'friends') return;
     const todayKey = SeededRng.getTodayKey();
+    const regionCode = scope === 'region' ? this.save.data.regionCode : undefined;
+    const cacheKey = `${scope}_${regionCode ?? 'all'}_${tab}`;
     void this.platform
-      .fetchCloudPeers(tab, todayKey)
+      .fetchCloudPeers(tab, todayKey, regionCode)
       .then((peers) => {
         if (Array.isArray(peers) && peers.length > 0) {
-          this.cloudPeersCache[tab] = peers;
+          this.cloudPeersCache[cacheKey] = peers;
         }
       })
       .catch(() => {
@@ -640,6 +647,13 @@ export class GameAppRenderer {
               !this.save.data.unlockedChars.includes(c.key) &&
               this.save.data.realmIndex >= (c.unlockRealmIndex ?? 0) &&
               this.save.data.cultivation >= (c.unlockCostCultivation ?? 999999)
+          ) ||
+          SHOP_ITEMS.some(
+            (it) =>
+              (it.unlockRealmIndex ?? 0) > 0 &&
+              this.save.data.realmIndex >= (it.unlockRealmIndex ?? 0) &&
+              (this.save.data.shopItems[it.id] ?? 0) === 0 &&
+              this.save.data.cultivation >= it.costCultivation
           ),
         action: () => {
           this.sound.playClick();
@@ -1264,15 +1278,16 @@ export class GameAppRenderer {
     const autoBtnX = w - autoBtnW - 14;
     const autoBtnY = cy - autoBtnH / 2;
 
-    // 丹炉与一键合凡之间：万宝仙阁通用主动道具【⚡雷符】救场键
+    // 丹炉与一键合凡之间：【⚡雷符】与【升阶神石】主动法宝救场键
     const talCnt = this.save.getThunderTalismanCount();
-    const talW = 62;
-    const talX = autoBtnX - talW - 6;
+    const stoneCnt = this.save.getAscendStoneCount();
+    const talW = stoneCnt > 0 ? 52 : 62;
+    const talX = autoBtnX - talW - 5;
     drawRoundedRect(ctx, talX, autoBtnY, talW, autoBtnH, 8);
     ctx.fillStyle = talCnt > 0 ? '#6D28D9' : PALETTE.boardSlotLocked;
     ctx.fill();
     ctx.textAlign = 'center';
-    ctx.font = `bold 10.5px ${SERIF_FONT}`;
+    ctx.font = `bold 10px ${SERIF_FONT}`;
     ctx.fillStyle = '#FAF6EE';
     ctx.fillText(`⚡雷×${talCnt}`, talX + talW / 2, autoBtnY + autoBtnH / 2);
     this.registerButton('btn_defense_thunder', talX, autoBtnY, talW, autoBtnH, () => {
@@ -1280,6 +1295,22 @@ export class GameAppRenderer {
         this.showToast('暂无【紫霄神雷符】，可在主页底部【万宝仙阁】用修为兑换！');
       }
     });
+
+    if (stoneCnt > 0) {
+      const stW = 52;
+      const stX = talX - stW - 4;
+      drawRoundedRect(ctx, stX, autoBtnY, stW, autoBtnH, 8);
+      ctx.fillStyle = '#D97706';
+      ctx.fill();
+      ctx.font = `bold 9.5px ${SERIF_FONT}`;
+      ctx.fillStyle = '#FAF6EE';
+      ctx.fillText(`神石×${stoneCnt}`, stX + stW / 2, autoBtnY + autoBtnH / 2);
+      this.registerButton('btn_defense_ascend', stX, autoBtnY, stW, autoBtnH, () => {
+        if (!this.session.useAscendStone()) {
+          this.showToast('当前棋盘已全满鸿蒙品，无可继续升阶字块');
+        }
+      });
+    }
 
     drawRoundedRect(ctx, autoBtnX, autoBtnY, autoBtnW, autoBtnH, 8);
     ctx.fillStyle = canUndo ? PALETTE.cinnabar : PALETTE.boardSlotBg;
@@ -1411,6 +1442,21 @@ export class GameAppRenderer {
         const drawSz = cw * scale;
         const surf = this.tileCache.getTileSurface(cell.tile.charKey, cell.tile.tier, cw);
         ctx.drawImage(surf, cx + (cw - drawSz) / 2, cy + (ch - drawSz) / 2, drawSz, drawSz);
+
+        // 若被【紫微堕仙剑帝】剑气封印，绘制赤金剑锁遮罩提示
+        if ((cell.tile.sealedTimer ?? 0) > 0) {
+          drawRoundedRect(ctx, cx + 2, cy + 2, cw - 4, ch - 4, 9);
+          ctx.fillStyle = 'rgba(153, 27, 27, 0.55)';
+          ctx.fill();
+          ctx.strokeStyle = '#FCA5A5';
+          ctx.lineWidth = 1.6;
+          ctx.stroke();
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.font = `bold 12px ${SERIF_FONT}`;
+          ctx.fillStyle = '#FEF2F2';
+          ctx.fillText('剑封!', cx + cw / 2, cy + ch / 2);
+        }
         ctx.restore();
       }
     }
@@ -2004,59 +2050,119 @@ export class GameAppRenderer {
     });
   }
 
-  // ==================== 6. 三大天骄风云排行榜页 ====================
+  // ==================== 6. 五榜 × 三域（好友/本省/全国）九州天骄风云榜 ====================
   private renderLeaderboardScreen(ctx: CanvasRenderingContext2D, w: number, h: number): void {
     this.drawFullBackground(ctx, 'bg_home', w, h);
 
     const todayKey = SeededRng.getTodayKey();
+    const regOpt = getRegionOption(this.save.data.regionCode);
+    const cacheKey = `${this.rankScope}_${this.rankScope === 'region' ? regOpt.code : 'all'}_${this.rankTab}`;
     const board = buildLeaderboard(
       this.rankTab,
+      this.rankScope,
+      regOpt.code,
       {
         bestMainWave: this.save.data.bestWave,
         bestEndlessWave: this.save.data.bestEndlessWave,
+        bestTaihuangWave: Math.max(
+          this.save.data.bestTaihuangWave,
+          this.save.data.taihuangStage - 1
+        ),
+        pvpWave: Math.max(0, this.save.data.pvpStage - 1),
         realmIndex: this.save.data.realmIndex,
         todayDailyWave: this.save.data.dailyBestMap[todayKey] ?? 0
       },
-      this.cloudPeersCache[this.rankTab]
+      this.cloudPeersCache[cacheKey] ?? []
     );
+
+    const scopeTitle =
+      this.rankScope === 'friends'
+        ? '微信好友榜'
+        : this.rankScope === 'region'
+          ? `${regOpt.shortName}榜`
+          : '全国全服榜';
 
     this.renderSubpageHeader(
       ctx,
       w,
       '九州天骄 · 风云金榜',
-      `我的排名：第 ${board.playerRank.rank} 名${
+      `【${scopeTitle}】第 ${board.playerRank.rank} 名${
         board.nextTarget
-          ? ` · 距上一名【${board.nextTarget.name}】仅差 ${Math.max(1, board.nextTarget.scoreWave - board.playerRank.scoreWave)} 关`
-          : ' · 已登顶九州第一！'
+          ? ` · 距【${board.nextTarget.name}】仅差 ${Math.max(1, board.nextTarget.scoreWave - board.playerRank.scoreWave)} 关`
+          : ' · 已登顶榜首！'
       }`
     );
 
-    // 3 个榜单切换标签
-    const tabs: Array<{ id: LeaderboardTab; label: string }> = [
-      { id: 'endless', label: '万劫无尽榜' },
-      { id: 'realm', label: '仙途境界榜' },
-      { id: 'daily', label: '今日渡劫榜' }
+    // 第一排：3 大榜单地域范围切换（微信好友 | 本省地域(点击可换省份) | 全国全服）
+    const scopeY = 101;
+    const scopeGap = 6;
+    const scopeW = (w - 28 - scopeGap * 2) / 3;
+    const scopes: Array<{ id: LeaderboardScope; label: string }> = [
+      { id: 'friends', label: '👥 微信好友' },
+      { id: 'region', label: `📍 ${regOpt.shortName}↻` },
+      { id: 'national', label: '🌏 全国全服' }
     ];
-    const tabY = 106;
-    const tabGap = 8;
-    const tabW = (w - 32 - tabGap * 2) / 3;
+    scopes.forEach((sc, idx) => {
+      const sx = 14 + idx * (scopeW + scopeGap);
+      const active = this.rankScope === sc.id;
+      drawRoundedRect(ctx, sx, scopeY, scopeW, 28, 14);
+      ctx.fillStyle = active ? '#1F2937' : 'rgba(243, 237, 226, 0.94)';
+      ctx.fill();
+      ctx.strokeStyle = active ? PALETTE.goldBright : PALETTE.boardLine;
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.font = `bold 11px ${SERIF_FONT}`;
+      ctx.fillStyle = active ? '#FDE68A' : PALETTE.inkChar;
+      ctx.fillText(sc.label, sx + scopeW / 2, scopeY + 14, scopeW - 6);
+
+      this.registerButton(`rank_scope_${sc.id}`, sx, scopeY, scopeW, 28, () => {
+        this.sound.playClick();
+        if (sc.id === 'region' && this.rankScope === 'region') {
+          const curIdx = REGIONS.findIndex((r) => r.code === regOpt.code);
+          const nextReg = REGIONS[(curIdx + 1) % REGIONS.length];
+          this.save.setRegionCode(nextReg.code);
+          this.showToast(`已切换本省赛区：【${nextReg.shortName} · ${nextReg.fullName}】`);
+          this.refreshCloudPeers(this.rankTab, 'region');
+          return;
+        }
+        this.rankScope = sc.id;
+        if (sc.id === 'region') {
+          this.showToast(`当前赛区：${regOpt.shortName}（再次点击可切换其他省份）`);
+        }
+        this.refreshCloudPeers(this.rankTab, sc.id);
+      });
+    });
+
+    // 第二排：5 大玩法分榜切换（万劫无尽 | 太荒九曲 | 万仙论道 | 每日渡劫 | 仙途境界）
+    const tabs: Array<{ id: LeaderboardTab; label: string }> = [
+      { id: 'endless', label: '无尽榜' },
+      { id: 'taihuang', label: '太荒九曲' },
+      { id: 'pvp', label: '万仙论道' },
+      { id: 'daily', label: '每日渡劫' },
+      { id: 'realm', label: '仙途境界' }
+    ];
+    const tabY = scopeY + 34;
+    const tabGap = 4;
+    const tabW = (w - 28 - tabGap * 4) / 5;
     tabs.forEach((t, i) => {
-      const tx = 16 + i * (tabW + tabGap);
+      const tx = 14 + i * (tabW + tabGap);
       const active = this.rankTab === t.id;
-      drawRoundedRect(ctx, tx, tabY, tabW, 34, 8);
+      drawRoundedRect(ctx, tx, tabY, tabW, 30, 7);
       ctx.fillStyle = active ? PALETTE.cinnabar : PALETTE.boardSlotBg;
       ctx.fill();
       ctx.strokeStyle = active ? PALETTE.goldBright : PALETTE.boardLine;
       ctx.stroke();
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.font = `bold 12px ${SERIF_FONT}`;
+      ctx.font = `bold 11px ${SERIF_FONT}`;
       ctx.fillStyle = active ? '#FAF6EE' : PALETTE.inkChar;
-      ctx.fillText(t.label, tx + tabW / 2, tabY + 17);
-      this.registerButton(`rank_tab_${t.id}`, tx, tabY, tabW, 34, () => {
+      ctx.fillText(t.label, tx + tabW / 2, tabY + 15, tabW - 4);
+      this.registerButton(`rank_tab_${t.id}`, tx, tabY, tabW, 30, () => {
         this.sound.playClick();
         this.rankTab = t.id;
-        this.refreshCloudPeers(t.id);
+        this.refreshCloudPeers(t.id, this.rankScope);
       });
     });
 
@@ -2069,29 +2175,39 @@ export class GameAppRenderer {
       displayRows[7] = board.playerRank;
     }
 
-    const listTop = 148;
-    const bottomAreaH = 68;
+    const listTop = tabY + 37;
+    const bottomAreaH = 64;
     const availH = h - listTop - bottomAreaH;
-    const rowH = Math.min(54, Math.floor((availH - 7 * 6) / 8));
+    const rowGap = 5;
+    const rowH = Math.min(50, Math.floor((availH - 7 * rowGap) / 8));
+
+    const unitSuffix =
+      this.rankTab === 'pvp'
+        ? '阶'
+        : this.rankTab === 'taihuang'
+          ? '关'
+          : this.rankTab === 'daily'
+            ? '关'
+            : '层';
 
     displayRows.forEach((entry, idx) => {
-      const ry = listTop + idx * (rowH + 6);
-      drawRoundedRect(ctx, 16, ry, w - 32, rowH, 9);
-      ctx.fillStyle = entry.isPlayer ? '#FFF5F2' : 'rgba(250, 246, 238, 0.93)';
+      const ry = listTop + idx * (rowH + rowGap);
+      drawRoundedRect(ctx, 14, ry, w - 28, rowH, 8);
+      ctx.fillStyle = entry.isPlayer ? '#FFF5F2' : 'rgba(250, 246, 238, 0.94)';
       ctx.fill();
       ctx.strokeStyle = entry.isPlayer
         ? PALETTE.cinnabar
         : entry.rank <= 3
           ? PALETTE.gold
           : PALETTE.boardLine;
-      ctx.lineWidth = entry.isPlayer || entry.rank <= 3 ? 1.8 : 1;
+      ctx.lineWidth = entry.isPlayer || entry.rank <= 3 ? 1.7 : 1;
       ctx.stroke();
 
       // 排名徽章
-      const rkX = 34;
+      const rkX = 32;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.font = `bold 14px sans-serif`;
+      ctx.font = `bold 13px sans-serif`;
       ctx.fillStyle =
         entry.rank === 1
           ? '#C83E37'
@@ -2103,57 +2219,84 @@ export class GameAppRenderer {
       ctx.fillText(`#${entry.rank}`, rkX, ry + rowH / 2);
 
       // 境界印
-      drawRoundedRect(ctx, 56, ry + (rowH - 22) / 2, 42, 22, 6);
+      drawRoundedRect(ctx, 52, ry + (rowH - 20) / 2, 40, 20, 5);
       ctx.fillStyle = entry.isPlayer ? PALETTE.cinnabar : PALETTE.inkMountain;
       ctx.fill();
-      ctx.font = `bold 11px ${SERIF_FONT}`;
+      ctx.font = `bold 10.5px ${SERIF_FONT}`;
       ctx.fillStyle = '#FAF6EE';
-      ctx.fillText(entry.realmBadge, 77, ry + rowH / 2);
+      ctx.fillText(entry.realmBadge, 72, ry + rowH / 2);
 
-      // 姓名与宗门
+      // 姓名与宗门/地区
       ctx.textAlign = 'left';
-      ctx.font = `bold 13px ${SERIF_FONT}`;
+      ctx.font = `bold 12.5px ${SERIF_FONT}`;
       ctx.fillStyle = entry.isPlayer ? PALETTE.cinnabarDark : PALETTE.inkChar;
       ctx.fillText(
         `${entry.name} · ${entry.sect}`,
-        106,
+        100,
         ry + rowH / 2,
-        w - 205
+        w - 192
       );
 
       // 右侧层数/关卡成绩
       ctx.textAlign = 'right';
-      ctx.font = `bold 14px sans-serif`;
+      ctx.font = `bold 13px sans-serif`;
       ctx.fillStyle = PALETTE.cinnabar;
       ctx.fillText(
-        this.rankTab === 'daily' ? `今日 ${entry.scoreWave} 关` : `${entry.scoreWave} 层`,
-        w - 28,
+        this.rankTab === 'daily'
+          ? `今日 ${entry.scoreWave} 关`
+          : `${entry.scoreWave} ${unitSuffix}`,
+        w - 24,
         ry + rowH / 2
       );
     });
 
-    // 底部双按钮：【立即冲榜挑战】 + 【传书炫耀榜位】
-    const btnY = h - 58;
-    const halfW = (w - 42) / 2;
+    // 底部双按钮：【立即冲对应榜单】 + 【传书炫耀榜位】
+    const btnY = h - 56;
+    const halfW = (w - 38) / 2;
+    const goTitle =
+      this.rankTab === 'taihuang'
+        ? '冲太荒榜'
+        : this.rankTab === 'pvp'
+          ? '冲论道榜'
+          : this.rankTab === 'daily'
+            ? '冲今日榜'
+            : this.rankTab === 'realm'
+              ? '前往渡劫'
+              : '冲无尽榜';
     this.drawPlaqueButton(
       ctx,
       'primary',
-      16,
+      14,
       btnY,
       halfW,
-      46,
-      this.rankTab === 'daily' ? '冲今日榜' : '冲万劫榜',
+      44,
+      goTitle,
       '立即挑战刷新名次'
     );
-    this.registerButton('rank_go_fight', 16, btnY, halfW, 46, () => {
+    this.registerButton('rank_go_fight', 14, btnY, halfW, 44, () => {
       this.sound.playUltimateChord();
-      this.session.startNewRun(this.rankTab === 'daily' ? 'daily_seed' : 'endless_tower', false, 1);
-      this.screen = 'battle';
+      if (this.rankTab === 'taihuang') {
+        this.taihuangSession.startRun();
+        this.screen = 'taihuang_battle';
+      } else if (this.rankTab === 'pvp') {
+        this.pvpSession.startMatch();
+        this.screen = 'pvp_battle';
+      } else if (this.rankTab === 'realm') {
+        this.realmEraTab = this.save.data.realmIndex >= 10 ? 'immortal' : 'mortal';
+        this.screen = 'achievements';
+      } else {
+        this.session.startNewRun(
+          this.rankTab === 'daily' ? 'daily_seed' : 'endless_tower',
+          false,
+          1
+        );
+        this.screen = 'battle';
+      }
     });
 
-    const shareX = 16 + halfW + 10;
-    this.drawPlaqueButton(ctx, 'secondary', shareX, btnY, halfW, 46, '炫耀名次', '转发邀好友比拼');
-    this.registerButton('rank_share', shareX, btnY, halfW, 46, () => {
+    const shareX = 14 + halfW + 10;
+    this.drawPlaqueButton(ctx, 'secondary', shareX, btnY, halfW, 44, '炫耀名次', '转发邀好友比拼');
+    this.registerButton('rank_share', shareX, btnY, halfW, 44, () => {
       this.sound.playClick();
       this.shareCurrentHonor(board.playerRank.rank);
     });
@@ -2409,113 +2552,62 @@ export class GameAppRenderer {
         ctx.fillText(statLine, tx, cy + cardH * 0.68, w - tx - 18);
       });
     } else {
-      drawRoundedRect(ctx, 14, startY, w - 28, 108, 10);
+      // 五灵相克横幅（紧凑 66px 高，为下方 1~1500 关 9 尊纪元大 Boss 留出充裕空间）
+      drawRoundedRect(ctx, 14, startY, w - 28, 66, 9);
       ctx.fillStyle = '#FAF6EE';
       ctx.fill();
       ctx.strokeStyle = PALETTE.gold;
-      ctx.lineWidth = 1.5;
+      ctx.lineWidth = 1.4;
       ctx.stroke();
 
       ctx.textAlign = 'center';
-      ctx.font = `bold 15px ${SERIF_FONT}`;
+      ctx.font = `bold 12.5px ${SERIF_FONT}`;
       ctx.fillStyle = PALETTE.cinnabar;
-      ctx.fillText('【五灵循环相克法则】克制伤害 +50%+破甲 · 被克伤害 -25%', w / 2, startY + 24, w - 44);
+      ctx.fillText('【五灵相克法则】克制伤害 +50%+破甲 · 被克伤害 -25%', w / 2, startY + 18, w - 40);
 
-      ctx.font = `bold 15px ${SERIF_FONT}`;
+      ctx.font = `bold 12px ${SERIF_FONT}`;
       ctx.fillStyle = PALETTE.inkChar;
       ctx.fillText(
-        '【金(剑/御)】克【风】 → 【风】克【雷】 → 【雷(诛)】克【冰】',
+        '【金】克【风】→【风】克【雷】→【雷】克【冰】→【冰】克【火】→【火】克【金】',
         w / 2,
-        startY + 54,
-        w - 40
-      );
-      ctx.fillText(
-        '→ 【冰(劫)】克【火】 → 【火(焚/炼)】克【金(重甲)】',
-        w / 2,
-        startY + 82,
-        w - 40
+        startY + 44,
+        w - 36
       );
 
-      const bossList: Array<{
-        sprite:
-          | 'boss_bear'
-          | 'boss_fox'
-          | 'boss_tortoise'
-          | 'boss_tiger'
-          | 'boss_demon50'
-          | 'boss_emperor100';
-        title: string;
-        weak: string;
-        traits: string;
-      }> = [
-        {
-          sprite: 'boss_bear',
-          title: '10/60关妖将 · 黑风裂山熊妖 [风属]',
-          weak: '弱【金】(剑/御/万剑归宗) +50%伤',
-          traits: '厚皮28甲 · 轻微闪避8%'
-        },
-        {
-          sprite: 'boss_fox',
-          title: '20/70关妖将 · 九尾幻月妖狐 [冰属]',
-          weak: '弱【雷】(雷/诛/点石成金) 必中破闪+50%伤!',
-          traits: '高闪避28% · 幻月微回血'
-        },
-        {
-          sprite: 'boss_tortoise',
-          title: '30/80关妖将 · 玄冥重甲魔龟 [金属]',
-          weak: '弱【火】(火/焚/炼) 融甲+50%伤!',
-          traits: '超高玄铁重甲75 · 抗普攻'
-        },
-        {
-          sprite: 'boss_tiger',
-          title: '40/90关妖将 · 雷牙插翼穷奇 [雷属]',
-          weak: '弱【风】(风/御) 穿透+50%伤',
-          traits: '疾速突袭 · 闪避18% · 护甲36'
-        },
-        {
-          sprite: 'boss_demon50',
-          title: '每50关大Boss · 赤焰焚天魔尊 [火属]',
-          weak: '弱【冰】(冰/劫/冰火两重) +50%伤且封死回血!',
-          traits: '赤甲50 · 闪避12% · 业火回血(击败送道字+2灵笔)'
-        },
-        {
-          sprite: 'boss_emperor100',
-          title: '每100关终极大Boss · 九幽太古妖皇 [冰属]',
-          weak: '弱【雷】(诛仙雷剑/天雷) 必中斩首+50%伤!',
-          traits: '帝威65甲 · 闪避18% · 太古回血(300关飞升仙界!)'
-        }
-      ];
-
-      const bStartY = startY + 118;
-      const bCardH = Math.min(68, Math.floor((availH - 124) / 6));
-      bossList.forEach((b, idx) => {
-        const by = bStartY + idx * (bCardH + 4);
+      const bStartY = startY + 72;
+      const bGap = 4;
+      const bCardH = Math.min(54, Math.floor((availH - 76 - bGap * (CODEX_BOSS_ROSTER.length - 1)) / CODEX_BOSS_ROSTER.length));
+      CODEX_BOSS_ROSTER.forEach((b, idx) => {
+        const by = bStartY + idx * (bCardH + bGap);
+        const elem = ELEMENT_META[b.element];
+        const isMajor = idx >= 4;
         drawRoundedRect(ctx, 14, by, w - 28, bCardH, 8);
-        ctx.fillStyle = idx >= 4 ? '#FFF5F2' : '#FAF6EE';
+        ctx.fillStyle = idx >= 6 ? '#FDF4FF' : isMajor ? '#FFF5F2' : '#FAF6EE';
         ctx.fill();
-        ctx.strokeStyle = idx >= 4 ? PALETTE.cinnabar : PALETTE.boardLine;
-        ctx.lineWidth = idx >= 4 ? 1.5 : 1;
+        ctx.strokeStyle = idx >= 6 ? '#9333EA' : isMajor ? PALETTE.cinnabar : PALETTE.boardLine;
+        ctx.lineWidth = isMajor ? 1.4 : 1;
         ctx.stroke();
 
-        const bImg = this.assets.get(b.sprite);
-        const bSz = Math.min(48, bCardH - 8);
+        const bImg = this.assets.get(b.spriteKey);
+        const bSz = Math.min(40, bCardH - 6);
         if (bImg && bImg.width) {
           ctx.drawImage(bImg, 20, by + (bCardH - bSz) / 2, bSz, bSz);
         }
 
-        const tx = 28 + bSz;
+        const tx = 26 + bSz;
         ctx.textAlign = 'left';
-        ctx.font = `bold 12px ${SERIF_FONT}`;
-        ctx.fillStyle = idx >= 4 ? PALETTE.cinnabarDark : PALETTE.inkChar;
-        ctx.fillText(b.title, tx, by + bCardH * 0.28, w - tx - 18);
-
-        ctx.font = `bold 11px ${SERIF_FONT}`;
-        ctx.fillStyle = '#B45309';
-        ctx.fillText(b.weak, tx, by + bCardH * 0.56, w - tx - 18);
+        ctx.font = `bold 11.5px ${SERIF_FONT}`;
+        ctx.fillStyle = idx >= 6 ? '#6B21A8' : isMajor ? PALETTE.cinnabarDark : PALETTE.inkChar;
+        ctx.fillText(
+          `【${b.stageBadge}】${b.name} [${elem.short}属]`,
+          tx,
+          by + bCardH * 0.34,
+          w - tx - 18
+        );
 
         ctx.font = `10px ${SERIF_FONT}`;
         ctx.fillStyle = PALETTE.inkMuted;
-        ctx.fillText(`词条：${b.traits}`, tx, by + bCardH * 0.82, w - tx - 18);
+        ctx.fillText(b.desc, tx, by + bCardH * 0.72, w - tx - 18);
       });
     }
 
@@ -3378,6 +3470,7 @@ export class GameAppRenderer {
         const row = Math.floor(((py - r.y) / r.h) * 5);
         const cell = this.pvpSession.playerBoard.getCell(row, col);
         if (cell && cell.unlocked && cell.tile) {
+          this.pvpSession.inspectedCell = cell;
           if (this.pvpSession.selectingBrushTarget) {
             this.pvpSession.openBrushOnCell(cell);
             return;

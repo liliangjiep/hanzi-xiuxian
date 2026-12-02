@@ -11,14 +11,16 @@ export class FurnaceSystem {
   public shield = 0;
   public qi = 0; // 0..100 灵气槽
   public goldenBodyAvailable = true;
+  public extraAegisCharges = 0; // 太上替劫金莲额外免死次数
   public invulnTimer = 0;
 
-  reset(maxHp: number): void {
+  reset(maxHp: number, extraAegis = 0): void {
     this.maxHp = maxHp;
     this.hp = maxHp;
     this.shield = 0;
     this.qi = 0;
     this.goldenBodyAvailable = true;
+    this.extraAegisCharges = extraAegis;
     this.invulnTimer = 0;
   }
 
@@ -62,9 +64,15 @@ export class FurnaceSystem {
     this.hp -= dmg;
 
     if (this.hp <= 0) {
+      if (this.extraAegisCharges > 0) {
+        this.extraAegisCharges -= 1;
+        this.hp = Math.max(1, Math.round(this.maxHp * 0.65));
+        this.invulnTimer = 2.6;
+        return 'golden_body';
+      }
       if (this.goldenBodyAvailable) {
         this.goldenBodyAvailable = false;
-        this.hp = Math.max(1, Math.round(this.maxHp * 0.3));
+        this.hp = Math.max(1, Math.round(this.maxHp * 0.35));
         this.invulnTimer = 2.2;
         return 'golden_body';
       }

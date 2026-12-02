@@ -17,6 +17,9 @@ export type AssetKey =
   | 'boss_tiger'
   | 'boss_demon50'
   | 'boss_emperor100'
+  | 'boss_kunpeng'
+  | 'boss_sword_emp'
+  | 'boss_chaos1500'
   | 'unit_melee_guard'
   | 'unit_melee_blade'
   | 'unit_ranged_sword'
@@ -46,6 +49,9 @@ const ASSET_PATHS: Record<AssetKey, string> = {
   boss_tiger: 'assets/boss_tiger.png',
   boss_demon50: 'assets/boss_demon50.png',
   boss_emperor100: 'assets/boss_emperor100.png',
+  boss_kunpeng: 'assets/boss_kunpeng.png',
+  boss_sword_emp: 'assets/boss_sword_emp.png',
+  boss_chaos1500: 'assets/boss_chaos1500.png',
   unit_melee_guard: 'assets/unit_melee_guard.png',
   unit_melee_blade: 'assets/unit_melee_blade.png',
   unit_ranged_sword: 'assets/unit_ranged_sword.png',

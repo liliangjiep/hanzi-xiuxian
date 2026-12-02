@@ -110,10 +110,14 @@ exports.main = async (event) => {
     const summary = envelope.summary || {};
     const safeSummary = {
       bestWaveOverall: Math.max(0, Number(summary.bestWaveOverall) || 0),
+      endlessWave: Math.max(0, Number(summary.endlessWave || summary.bestWaveOverall) || 0),
+      taihuangWave: Math.max(0, Number(summary.taihuangWave) || 0),
+      pvpWave: Math.max(0, Number(summary.pvpWave) || 0),
       realmIndex: Math.max(0, Math.min(17, Number(summary.realmIndex) || 0)),
       cultivation: Math.max(0, Number(summary.cultivation) || 0),
       dailyWave: Math.max(0, Number(summary.dailyWave) || 0),
-      dailyDateKey: String(summary.dailyDateKey || '')
+      dailyDateKey: String(summary.dailyDateKey || ''),
+      regionCode: String(summary.regionCode || 'lingnan')
     };
 
     const now = Date.now();
@@ -125,29 +129,44 @@ exports.main = async (event) => {
         saveRevision: Number(envelope.saveRevision) || 1,
         updatedAt: now,
         summary: safeSummary,
-        // 扁平化排序索引字段，加速全服排行榜检索
-        idxBestWave: safeSummary.bestWaveOverall,
+        // 扁平化排序索引字段，加速全服/本省五大排行榜检索
+        idxBestWave: safeSummary.endlessWave,
+        idxTaihuangWave: safeSummary.taihuangWave,
+        idxPvpWave: safeSummary.pvpWave,
         idxRealmScore: safeSummary.realmIndex * 10000 + safeSummary.bestWaveOverall,
         idxDailyKey: safeSummary.dailyDateKey,
-        idxDailyWave: safeSummary.dailyWave
+        idxDailyWave: safeSummary.dailyWave,
+        idxRegionCode: safeSummary.regionCode
       }
     });
 
     return { ok: true, updatedAt: now, openidTag };
   }
 
-  // 3. 拉取全服真实玩家天骄榜前 20 名（脱敏返回，不含私密 saveData）
+  // 3. 拉取全服或指定九州地域真实玩家天骄榜前 20 名（脱敏返回，不含私密 saveData）
   if (action === 'leaderboard') {
     const tab = event.tab || 'endless';
     const todayKey = String(event.todayKey || '');
-    let query = col;
-
+    const regionCode = event.regionCode ? String(event.regionCode) : '';
+    const whereCond = {};
+    if (regionCode) {
+      whereCond.idxRegionCode = regionCode;
+    }
     if (tab === 'daily' && todayKey) {
-      query = col.where({ idxDailyKey: todayKey }).orderBy('idxDailyWave', 'desc');
+      whereCond.idxDailyKey = todayKey;
+    }
+
+    let query = Object.keys(whereCond).length > 0 ? col.where(whereCond) : col;
+    if (tab === 'daily' && todayKey) {
+      query = query.orderBy('idxDailyWave', 'desc');
+    } else if (tab === 'taihuang') {
+      query = query.orderBy('idxTaihuangWave', 'desc');
+    } else if (tab === 'pvp') {
+      query = query.orderBy('idxPvpWave', 'desc');
     } else if (tab === 'realm') {
-      query = col.orderBy('idxRealmScore', 'desc');
+      query = query.orderBy('idxRealmScore', 'desc');
     } else {
-      query = col.orderBy('idxBestWave', 'desc');
+      query = query.orderBy('idxBestWave', 'desc');
     }
 
     const listRes = await query
@@ -171,8 +190,11 @@ exports.main = async (event) => {
         id: tag,
         name: `道友·${tag}`,
         sect,
+        regionCode: String(s.regionCode || 'lingnan'),
         realmIdx: Number(s.realmIndex) || 0,
-        bestWave: Number(s.bestWaveOverall) || 0,
+        bestWave: Number(s.endlessWave || s.bestWaveOverall) || 0,
+        taihuangWave: Number(s.taihuangWave) || 0,
+        pvpWave: Number(s.pvpWave) || 0,
         dailyWave: Number(s.dailyWave) || 0,
         dailyDateKey: String(s.dailyDateKey || '')
       });
