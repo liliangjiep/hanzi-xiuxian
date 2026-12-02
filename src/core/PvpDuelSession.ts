@@ -1,6 +1,6 @@
 import { SoundEngine } from '../audio/SoundEngine';
 import { BALANCE_CONSTANTS } from '../config/featureFlags';
-import { ALL_CHARS_MAP, BASIC_CHARS, FUSION_RECIPES, getCharPanelAtk } from '../data/chars';
+import { ALL_CHARS_MAP, BASIC_CHARS, FUSION_RECIPES, getActiveDrawPool, getCharPanelAtk } from '../data/chars';
 import { ELEMENT_META, getElementCounterResult } from '../data/elements';
 import { getLitIdioms } from '../data/idioms';
 import {
@@ -373,7 +373,8 @@ export class PvpDuelSession {
     this.drawCount += 1;
     const zaohua = this.save.data.talents.zaohua * 0.014;
     const tier = this.rng.next() < zaohua ? 2 : 1;
-    const picked = this.rng.pick(BASIC_CHARS);
+    const pool = getActiveDrawPool(this.save.data.unlockedChars, this.save.data.disabledSecretChars);
+    const picked = this.rng.pick(pool);
     const cell = this.playerBoard.spawnTileAtEmpty(
       picked.key,
       tier,
@@ -395,7 +396,11 @@ export class PvpDuelSession {
       this.sound.playJadePlace();
       return true;
     }
-    const prev = this.mergeRule.previewMerge(from.tile, to.tile);
+    const prev = this.mergeRule.previewMerge(
+      from.tile,
+      to.tile,
+      this.save.data.unlockedChars
+    );
     if (!prev.canMerge || !prev.resultCharKey || !prev.resultTier) {
       const tmp = to.tile;
       to.tile = from.tile;
@@ -471,7 +476,13 @@ export class PvpDuelSession {
   openBrushOnCell(cell: BoardCell): boolean {
     if (this.brushCount <= 0 || !cell.tile || cell.tile.charKey === 'wildcard_dao') return false;
     this.brushTargetCell = cell;
-    this.brushChoices = buildSmartBrushChoices(cell.tile, this.playerBoard.cells, this.rng);
+    this.brushChoices = buildSmartBrushChoices(
+      cell.tile,
+      this.playerBoard.cells,
+      this.rng,
+      this.save.data.unlockedChars,
+      this.save.data.disabledSecretChars
+    );
     this.selectingBrushTarget = false;
     this.sound.playClick();
     return true;

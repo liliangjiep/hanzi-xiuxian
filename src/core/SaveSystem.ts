@@ -1,5 +1,6 @@
-import { BALANCE_CONSTANTS } from '../config/featureFlags';
+import { BALANCE_CONSTANTS, CLOUD_CONFIG, FEATURE_FLAGS } from '../config/featureFlags';
 import { BountyTaskType, getTodayBounties } from '../data/bounties';
+import { ALL_CHARS_MAP, SECRET_UNLOCK_CHARS } from '../data/chars';
 import { getPvpArenaConfig, PvpArenaId } from '../data/pvpArenas';
 import { SHOP_ITEMS, ShopItemId } from '../data/shop';
 import {
@@ -12,7 +13,7 @@ import {
   TalentDefinition,
   TalentId
 } from '../data/talents';
-import { IPlatformAdapter } from '../platform/IPlatformAdapter';
+import { CloudSaveEnvelope, IPlatformAdapter } from '../platform/IPlatformAdapter';
 import { SeededRng } from './rng';
 import { BattleSnapshot } from './types';
 
@@ -56,10 +57,14 @@ export interface PlayerSaveData {
   tutorialCompleted: boolean;
   talents: Record<TalentId, number>;
   unlockedChars: string[];
+  disabledSecretChars: string[]; // 玩家可在仙阁自由开关已参悟的秘传字是否进入抽卡池
   unlockedIdioms: string[];
   totalRuns: number;
   totalShares: number;
   muted: boolean;
+  /** 单调递增版本号与更新时间戳（用于多端与清缓存后的云同步冲突裁决） */
+  saveRevision: number;
+  updatedAt: number;
 }
 
 const DEFAULT_TALENTS: Record<TalentId, number> = {
@@ -120,7 +125,19 @@ const DEFAULT_SAVE: PlayerSaveData = {
   bountyClaimedIds: [],
   tutorialCompleted: false,
   talents: { ...DEFAULT_TALENTS },
-  unlockedChars: ['jian', 'huo', 'lei', 'bing', 'feng', 'dun', 'zhen', 'ju'],
+  unlockedChars: [
+    'jian',
+    'huo',
+    'lei',
+    'bing',
+    'feng',
+    'dun',
+    'zhen',
+    'ju',
+    'fusion_zhu',
+    'fusion_fen'
+  ],
+  disabledSecretChars: [],
   unlockedIdioms: [],
   totalRuns: 0,
   totalShares: 0,
@@ -133,6 +150,7 @@ export class SaveSystem {
   constructor(private readonly platform: IPlatformAdapter) {
     this.data = this.load();
     this.ensureDailyCyclesFresh();
+    this.checkAndGrantMilestoneUnlocks();
   }
 
   private load(): PlayerSaveData {
@@ -155,7 +173,16 @@ export class SaveSystem {
         bountyProgress: {
           ...DEFAULT_BOUNTY_PROGRESS,
           ...(parsed.bountyProgress ?? {})
-        }
+        },
+        disabledSecretChars: Array.isArray(parsed.disabledSecretChars)
+          ? parsed.disabledSecretChars
+          : [],
+        unlockedChars: Array.from(
+          new Set([
+            ...DEFAULT_SAVE.unlockedChars,
+            ...(Array.isArray(parsed.unlockedChars) ? parsed.unlockedChars : [])
+          ])
+        )
       };
     } catch {
       return cloneObj(DEFAULT_SAVE);
@@ -325,6 +352,83 @@ export class SaveSystem {
     return reward;
   }
 
+  /** 万宝仙阁参悟购买秘传真言（需满足对应修仙大境界 + 修为） */
+  buySecretChar(
+    charKey: string
+  ): 'ok' | 'already_owned' | 'locked_realm' | 'no_cultivation' {
+    const cfg = SECRET_UNLOCK_CHARS.find(
+      (c) => c.key === charKey && c.unlockSource === 'shop_cultivation'
+    );
+    if (!cfg) return 'already_owned';
+    if (this.data.unlockedChars.includes(charKey)) return 'already_owned';
+    if (this.data.realmIndex < (cfg.unlockRealmIndex ?? 0)) return 'locked_realm';
+    const cost = cfg.unlockCostCultivation ?? 999999;
+    if (this.data.cultivation < cost) return 'no_cultivation';
+
+    this.data.cultivation -= cost;
+    this.data.unlockedChars.push(charKey);
+    this.checkAndGrantMilestoneUnlocks();
+    this.persist();
+    return 'ok';
+  }
+
+  /** 切换已解锁的秘传字是否编入上阵抽卡池（防止玩家觉得卡池太杂） */
+  toggleSecretCharInPool(charKey: string): boolean {
+    const idx = this.data.disabledSecretChars.indexOf(charKey);
+    if (idx >= 0) {
+      this.data.disabledSecretChars.splice(idx, 1);
+      this.persist();
+      return true;
+    }
+    this.data.disabledSecretChars.push(charKey);
+    this.persist();
+    return false;
+  }
+
+  /** 检查并自动解锁满足跨模式闯关或境界条件的镇派古字与高阶融合秘谱 */
+  checkAndGrantMilestoneUnlocks(): string[] {
+    const newlyUnlocked: string[] = [];
+    const grant = (key: string) => {
+      if (!this.data.unlockedChars.includes(key)) {
+        this.data.unlockedChars.push(key);
+        const cfg = ALL_CHARS_MAP[key];
+        if (cfg) newlyUnlocked.push(`【${cfg.hanzi}·${cfg.subtitle ?? cfg.roleLabel}】`);
+      }
+    };
+
+    const bestMain = Math.max(this.data.bestWave, this.data.bestEndlessWave);
+    const bestTh = Math.max(this.data.bestTaihuangWave, this.data.taihuangStage - 1);
+    const bestPvp = this.data.pvpStage - 1;
+
+    // 跨模式通关破封古字 & 进阶融合秘谱
+    if (bestMain >= 10) grant('fusion_yu');
+    if (bestMain >= 20) grant('fusion_jie');
+    if (bestMain >= 30) grant('hun');
+
+    if (bestTh >= 8 || this.data.realmIndex >= 1) grant('fusion_lian');
+    if (bestTh >= 20) grant('long');
+
+    if (bestPvp >= 8 || this.data.realmIndex >= 3) grant('fusion_xian');
+    if (bestPvp >= 15) grant('di');
+
+    // 集齐秘传字自动领悟无上双神融合【戮】【宙】
+    if (
+      this.data.unlockedChars.includes('zhan') &&
+      (this.data.unlockedChars.includes('du') || this.data.unlockedChars.includes('hun'))
+    ) {
+      grant('fusion_lu');
+    }
+    if (
+      this.data.unlockedChars.includes('xing') &&
+      (this.data.unlockedChars.includes('long') || this.data.unlockedChars.includes('di'))
+    ) {
+      grant('fusion_zhou');
+    }
+
+    if (newlyUnlocked.length > 0) this.persist();
+    return newlyUnlocked;
+  }
+
   buyShopItem(itemId: ShopItemId): 'ok' | 'max_stack' | 'no_cultivation' {
     const cfg = SHOP_ITEMS.find((i) => i.id === itemId);
     if (!cfg) return 'max_stack';
@@ -454,7 +558,8 @@ export class SaveSystem {
     }
     this.data.cultivation -= check.nextStage.breakthroughCost;
     this.data.realmIndex += 1;
-    this.persist();
+    this.checkAndGrantMilestoneUnlocks();
+    this.persist(true);
     this.syncCloudLeaderboard();
     return true;
   }
@@ -575,10 +680,13 @@ export class SaveSystem {
 
     const earned = Math.max(12, Math.round(baseGain * modeMult * wudaoBonus));
     this.data.cultivation += earned;
-    this.persist();
+    this.lastMilestoneUnlocks = this.checkAndGrantMilestoneUnlocks();
+    this.persist(true);
     this.syncCloudLeaderboard();
     return earned;
   }
+
+  public lastMilestoneUnlocks: string[] = [];
 
   private syncCloudLeaderboard(): void {
     const today = SeededRng.getTodayKey();

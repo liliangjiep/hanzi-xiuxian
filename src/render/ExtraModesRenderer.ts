@@ -9,9 +9,9 @@ import {
 } from '../core/TaihuangSession';
 import { BoardCell } from '../core/types';
 import { getTodayBounties } from '../data/bounties';
-import { ALL_CHARS_MAP, getCharPanelAtk } from '../data/chars';
+import { ALL_CHARS_MAP, getCharPanelAtk, SECRET_UNLOCK_CHARS } from '../data/chars';
 import { ELEMENT_META } from '../data/elements';
-import { PALETTE, TIER_STYLES } from '../data/palette';
+import { formatCompactNum, PALETTE, TIER_STYLES } from '../data/palette';
 import { PVP_ARENAS } from '../data/pvpArenas';
 import { SHOP_ITEMS } from '../data/shop';
 import { DIFFICULTY_TIERS, getRealmStage } from '../data/talents';
@@ -42,6 +42,8 @@ export type DrawPlaqueFn = (
 ) => void;
 
 export class ExtraModesRenderer {
+  private shopTab: 'items' | 'secret_chars' = 'secret_chars';
+
   // 个人论道 1v1 棋盘与拖拽状态
   public pvpBoardRect = { x: 20, y: 380, w: 335, h: 270 };
   public pvpMeltRect = { x: 292, y: 685, w: 68, h: 68 };
@@ -124,13 +126,46 @@ export class ExtraModesRenderer {
     this.drawTopSubHeader(
       ctx,
       w,
-      '万宝仙阁 · 修为易物',
-      `当前可用修为：${this.save.data.cultivation}（全模式闯关统一产出）`,
+      '万宝仙阁 · 修为参悟',
+      `当前可用修为：${formatCompactNum(this.save.data.cultivation)}（境界达标可参悟新真言）`,
       regBtn
     );
 
+    // 顶部双页签切换：【秘传真言字阁(7)】 vs 【护道法宝丹符(4)】
+    const tabY = 100;
+    const tabGap = 8;
+    const tabW = (w - 32 - tabGap) / 2;
+    const shopTabs: Array<{ id: 'secret_chars' | 'items'; label: string }> = [
+      { id: 'secret_chars', label: '秘传真言字阁 (7)' },
+      { id: 'items', label: '护道法宝丹符 (4)' }
+    ];
+    shopTabs.forEach((t, idx) => {
+      const tx = 16 + idx * (tabW + tabGap);
+      const active = this.shopTab === t.id;
+      drawRoundedRect(ctx, tx, tabY, tabW, 32, 8);
+      ctx.fillStyle = active ? PALETTE.cinnabar : PALETTE.boardSlotBg;
+      ctx.fill();
+      ctx.strokeStyle = active ? PALETTE.goldBright : PALETTE.boardLine;
+      ctx.stroke();
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.font = `bold 12px ${SERIF_FONT}`;
+      ctx.fillStyle = active ? '#FAF6EE' : PALETTE.inkChar;
+      ctx.fillText(t.label, tx + tabW / 2, tabY + 16);
+      regBtn(`shop_tab_${t.id}`, tx, tabY, tabW, 32, () => {
+        this.sound.playClick();
+        this.shopTab = t.id;
+      });
+    });
+
+    if (this.shopTab === 'secret_chars') {
+      this.renderSecretCharShopTab(ctx, w, h, tabY + 38, regBtn);
+      ctx.restore();
+      return;
+    }
+
     // 顶部双福利并列卡：① 每日免费福袋 + ② 仙尊赐福秘匣（预留 SHOP_DAILY_GIFT 激励广告位）
-    const giftY = 104;
+    const giftY = tabY + 38;
     const giftH = 68;
     const halfW = (w - 38) / 2;
 
@@ -321,6 +356,143 @@ export class ExtraModesRenderer {
     });
 
     ctx.restore();
+  }
+
+  /** 渲染【秘传真言字阁】：4枚修为参悟购买字（毒/斩/星/圣）+ 3枚跨模式破封字（魂/龙/帝），支持入池开关！ */
+  private renderSecretCharShopTab(
+    ctx: CanvasRenderingContext2D,
+    w: number,
+    h: number,
+    startY: number,
+    regBtn: RegisterBtnFn
+  ): void {
+    const availH = h - startY - 12;
+    const cardH = Math.min(76, Math.floor((availH - 6 * 6) / 7));
+
+    SECRET_UNLOCK_CHARS.forEach((cfg, idx) => {
+      const cy = startY + idx * (cardH + 6);
+      const unlocked = this.save.data.unlockedChars.includes(cfg.key);
+      const disabledInPool = this.save.data.disabledSecretChars.includes(cfg.key);
+      const isShopBuy = cfg.unlockSource === 'shop_cultivation';
+      const realmMet = this.save.data.realmIndex >= (cfg.unlockRealmIndex ?? 0);
+      const canBuy =
+        !unlocked &&
+        isShopBuy &&
+        realmMet &&
+        this.save.data.cultivation >= (cfg.unlockCostCultivation ?? 0);
+
+      drawRoundedRect(ctx, 14, cy, w - 28, cardH, 10);
+      ctx.fillStyle = unlocked ? '#FFFDF8' : 'rgba(243, 237, 226, 0.92)';
+      ctx.fill();
+      ctx.strokeStyle = unlocked
+        ? PALETTE.jadeGreen
+        : canBuy
+          ? PALETTE.cinnabar
+          : PALETTE.boardLine;
+      ctx.lineWidth = unlocked || canBuy ? 1.6 : 1.1;
+      ctx.stroke();
+
+      const iconSz = Math.min(48, cardH - 12);
+      const ix = 22;
+      const iy = cy + (cardH - iconSz) / 2;
+      const surf = this.tileCache.getTileSurface(cfg.key, unlocked ? 6 : 2, iconSz);
+      ctx.save();
+      if (!unlocked) ctx.globalAlpha = 0.72;
+      ctx.drawImage(surf, ix, iy, iconSz, iconSz);
+      ctx.restore();
+
+      const btnW = 86;
+      const btnH = 34;
+      const bx = w - 22 - btnW;
+      const by = cy + (cardH - btnH) / 2;
+      const tx = ix + iconSz + 8;
+      const maxTextW = bx - tx - 8;
+
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.font = `bold 13px ${SERIF_FONT}`;
+      ctx.fillStyle = PALETTE.inkChar;
+      ctx.fillText(
+        `【${cfg.hanzi}·${cfg.subtitle}】${cfg.roleLabel}`,
+        tx,
+        cy + cardH * 0.27,
+        maxTextW
+      );
+
+      ctx.font = `10.5px ${SERIF_FONT}`;
+      ctx.fillStyle = PALETTE.inkMuted;
+      ctx.fillText(cfg.desc, tx, cy + cardH * 0.54, maxTextW);
+
+      ctx.font = `bold 10px ${SERIF_FONT}`;
+      ctx.fillStyle = unlocked ? PALETTE.jadeGreen : PALETTE.cinnabarDark;
+      ctx.fillText(
+        unlocked
+          ? disabledInPool
+            ? '已领悟（当前暂不上阵，点击右侧启用）'
+            : '✓ 已领悟并编入三模式抽字灵池！'
+          : `解锁条件：${cfg.unlockRequirementText ?? ''}`,
+        tx,
+        cy + cardH * 0.8,
+        maxTextW
+      );
+
+      drawRoundedRect(ctx, bx, by, btnW, btnH, 9);
+      ctx.fillStyle = unlocked
+        ? disabledInPool
+          ? PALETTE.boardSlotLocked
+          : '#E1F6ED'
+        : canBuy
+          ? PALETTE.cinnabar
+          : PALETTE.boardSlotBg;
+      ctx.fill();
+      ctx.strokeStyle = unlocked ? PALETTE.jadeGreen : PALETTE.boardLine;
+      ctx.stroke();
+
+      ctx.textAlign = 'center';
+      ctx.font = `bold 11px ${SERIF_FONT}`;
+      ctx.fillStyle = canBuy ? '#FAF6EE' : unlocked ? '#065F46' : PALETTE.inkMuted;
+
+      let btnLabel = '';
+      if (unlocked) {
+        btnLabel = disabledInPool ? '点击上阵' : '✓ 上阵中';
+      } else if (isShopBuy) {
+        btnLabel = !realmMet
+          ? `${getRealmStage(cfg.unlockRealmIndex ?? 0).badge}境开`
+          : `${cfg.unlockCostCultivation}修为`;
+      } else {
+        btnLabel = '闯关破封';
+      }
+      ctx.fillText(btnLabel, bx + btnW / 2, by + btnH / 2, btnW - 6);
+
+      regBtn(`sec_char_${cfg.key}`, bx, by, btnW, btnH, () => {
+        if (unlocked) {
+          const activeNow = this.save.toggleSecretCharInPool(cfg.key);
+          this.sound.playClick();
+          this.showToast(
+            activeNow
+              ? `【${cfg.hanzi}】已重新编入三模式抽字池！`
+              : `【${cfg.hanzi}】已暂歇移出抽字池（可随时开启）`
+          );
+          return;
+        }
+        if (!isShopBuy) {
+          this.sound.playClick();
+          this.showToast(`通关要求：${cfg.unlockRequirementText}`);
+          return;
+        }
+        const res = this.save.buySecretChar(cfg.key);
+        if (res === 'ok') {
+          this.sound.playUltimateChord();
+          this.showToast(`恭贺领悟秘传真言【${cfg.hanzi}·${cfg.subtitle}】，已加入抽字池！`);
+        } else if (res === 'locked_realm') {
+          this.sound.playClick();
+          this.showToast(`需先渡劫突破至【${getRealmStage(cfg.unlockRealmIndex ?? 0).badge}】境方可参悟！`);
+        } else {
+          this.sound.playClick();
+          this.showToast(`修为不足 ${cfg.unlockCostCultivation}，闯三大模式或领悬赏可快速积累`);
+        }
+      });
+    });
   }
 
   // ==================== 二、每日宗门悬赏令 & 五阶秘境难度大殿 ====================

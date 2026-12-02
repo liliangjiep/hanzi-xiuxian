@@ -1,66 +1,72 @@
 import {
   ALL_CHARS_MAP,
   BASIC_CHARS,
-  findFusionRecipe
+  findFusionRecipe,
+  getActiveDrawPool
 } from '../data/chars';
 import { getAlmostLitIdioms } from '../data/idioms';
+import { MAX_TILE_TIER } from '../data/palette';
 import { SeededRng } from './rng';
 import { BoardCell, MergePreviewResult, MergeRule, TileInstance } from './types';
 
 /**
- * 汉字三层化学反应合成规则（实现 MergeRule 接口，模式三可平滑替换为灵数倍增规则）
- * 严格落实 #03 口径锁定：
- * 1. 同字同品阶 (<6 阶) 二合升 1 阶（含 fusion_* 绝世字同字二合升至 6 阶）；
- * 2. 跨字五行融合：两枚同品阶 (>=2 阶) 基础字融合为 fusion_*，tierPolicy = inheritMax（继承品阶），绝世字不可二次跨字融合；
- * 3. 万能【道】字 (wildcard_dao)：拖至任意 <6 阶非道字上直接助其升 1 阶。
+ * 汉字三层化学反应合成规则（升级支持 Lv.1 ~ Lv.9 鸿蒙神品 & 秘传解锁字谱校验）
  */
 export class HanziMergeRule implements MergeRule {
   readonly id = 'hanzi_three_layer';
 
-  previewMerge(source: TileInstance, target: TileInstance): MergePreviewResult {
+  previewMerge(
+    source: TileInstance,
+    target: TileInstance,
+    unlockedChars?: readonly string[]
+  ): MergePreviewResult {
     if (source.uid === target.uid) return { canMerge: false };
 
-    // 1. 万能【道】字点化升阶
+    // 1. 万能【道】字点化升阶（最高升至 Lv.9 鸿蒙神品！）
     if (source.charKey === 'wildcard_dao' && target.charKey !== 'wildcard_dao') {
-      if (target.tier >= 6) return { canMerge: false };
+      if (target.tier >= MAX_TILE_TIER) return { canMerge: false };
       const targetCfg = ALL_CHARS_MAP[target.charKey];
       return {
         canMerge: true,
         resultCharKey: target.charKey,
         resultTier: target.tier + 1,
-        label: `大道点化：${targetCfg?.hanzi ?? ''} 升至 ${target.tier + 1} 阶`,
+        label: `大道点化：${targetCfg?.hanzi ?? ''} 升至 Lv.${target.tier + 1}`,
         isFusion: false
       };
     }
     if (target.charKey === 'wildcard_dao' && source.charKey !== 'wildcard_dao') {
-      if (source.tier >= 6) return { canMerge: false };
+      if (source.tier >= MAX_TILE_TIER) return { canMerge: false };
       const srcCfg = ALL_CHARS_MAP[source.charKey];
       return {
         canMerge: true,
         resultCharKey: source.charKey,
         resultTier: source.tier + 1,
-        label: `大道点化：${srcCfg?.hanzi ?? ''} 升至 ${source.tier + 1} 阶`,
+        label: `大道点化：${srcCfg?.hanzi ?? ''} 升至 Lv.${source.tier + 1}`,
         isFusion: false
       };
     }
 
-    // 2. 同字同品阶二合升阶
-    if (source.charKey === target.charKey && source.tier === target.tier && target.tier < 6) {
+    // 2. 同字同品阶二合升阶（现开放至 Lv.9 鸿蒙神品！）
+    if (
+      source.charKey === target.charKey &&
+      source.tier === target.tier &&
+      target.tier < MAX_TILE_TIER
+    ) {
       const cfg = ALL_CHARS_MAP[target.charKey];
       return {
         canMerge: true,
         resultCharKey: target.charKey,
         resultTier: target.tier + 1,
-        label: `二合升阶：${cfg?.hanzi ?? ''} · ${target.tier + 1}阶`,
+        label: `二合突破：${cfg?.hanzi ?? ''} · Lv.${target.tier + 1}`,
         isFusion: false
       };
     }
 
-    // 3. 跨字五行融合（同品阶 >=2 阶，且双方均为 basic 基础字，inheritMax 继承品阶）
+    // 3. 跨字五行融合（同品阶 >=2 阶，且已解锁对应融合秘谱）
     const srcCfg = ALL_CHARS_MAP[source.charKey];
     const dstCfg = ALL_CHARS_MAP[target.charKey];
     if (srcCfg?.kind === 'basic' && dstCfg?.kind === 'basic' && source.tier === target.tier) {
-      const recipe = findFusionRecipe(source.charKey, target.charKey);
+      const recipe = findFusionRecipe(source.charKey, target.charKey, unlockedChars);
       if (recipe && source.tier >= recipe.minTier) {
         const resCfg = ALL_CHARS_MAP[recipe.resultKey];
         const inheritedTier = Math.max(source.tier, target.tier);
@@ -78,35 +84,34 @@ export class HanziMergeRule implements MergeRule {
   }
 }
 
-/**
- * 反杀《赵云与阿斗》玄学改字槽点：【朱砂灵笔】智能定向三选一候选生成
- * 优先检索场上仅差 1 字的四字神通所需基础字 & 当前同阶可跨字融合缺字
- */
 export function buildSmartBrushChoices(
   targetTile: TileInstance,
   allCells: readonly BoardCell[],
-  rng: SeededRng
+  rng: SeededRng,
+  unlockedChars?: readonly string[],
+  disabledSecrets?: readonly string[]
 ): string[] {
+  const pool = unlockedChars
+    ? getActiveDrawPool(unlockedChars, disabledSecrets)
+    : BASIC_CHARS;
   const excludeKey = targetTile.charKey;
   const priorityKeys: string[] = [];
 
-  // 1. 检查仅差 1 枚即可凑齐四字神通的基础字
   const almost = getAlmostLitIdioms(allCells);
   for (const item of almost) {
-    const basicMatch = BASIC_CHARS.find((b) => b.hanzi === item.missingHanzi);
+    const basicMatch = pool.find((b) => b.hanzi === item.missingHanzi);
     if (basicMatch && basicMatch.key !== excludeKey && !priorityKeys.includes(basicMatch.key)) {
       priorityKeys.push(basicMatch.key);
     }
   }
 
-  // 2. 检查与场上已有 >=2 阶字块同阶可跨字融合的配对缺字
   if (targetTile.tier >= 2) {
     for (const c of allCells) {
       if (!c.tile || c.tile.uid === targetTile.uid) continue;
       if (c.tile.tier === targetTile.tier) {
-        for (const cand of BASIC_CHARS) {
+        for (const cand of pool) {
           if (cand.key === excludeKey) continue;
-          if (findFusionRecipe(c.tile.charKey, cand.key)) {
+          if (findFusionRecipe(c.tile.charKey, cand.key, unlockedChars)) {
             if (!priorityKeys.includes(cand.key)) {
               priorityKeys.push(cand.key);
             }
@@ -122,7 +127,7 @@ export function buildSmartBrushChoices(
   }
 
   const remaining = rng.shuffle(
-    BASIC_CHARS.map((b) => b.key).filter((k) => k !== excludeKey && !chosen.includes(k))
+    pool.map((b) => b.key).filter((k) => k !== excludeKey && !chosen.includes(k))
   );
   while (chosen.length < 3 && remaining.length > 0) {
     chosen.push(remaining.shift()!);

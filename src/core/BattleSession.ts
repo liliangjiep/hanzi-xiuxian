@@ -1,8 +1,8 @@
 import { BALANCE_CONSTANTS, FEATURE_FLAGS } from '../config/featureFlags';
-import { ALL_CHARS_MAP, BASIC_CHARS } from '../data/chars';
+import { ALL_CHARS_MAP, BASIC_CHARS, getActiveDrawPool } from '../data/chars';
 import { getElementCounterResult } from '../data/elements';
 import { getAlmostLitIdioms, getLitIdioms } from '../data/idioms';
-import { TIER_STYLES } from '../data/palette';
+import { formatCompactNum, MAX_TILE_TIER, TIER_STYLES } from '../data/palette';
 import { RELIC_POOL } from '../data/relics';
 import { getRealmStage } from '../data/talents';
 import { applyArmorDamage, getWaveDefinition, WaveEnemyEntry } from '../data/waves';
@@ -108,6 +108,13 @@ export class BattleSession {
   public drawCount = 0;
   public meltProgress = 0;
   public brushCount = 1;
+  /** 局内【丹火淬阵】等级：无限消耗溢出灵石，永久强化本局全体字块伤害与攻速！ */
+  public temperLevel = 0;
+  /** 【魂】字本局汲取妖魂层数 */
+  public soulHarvestStacks = 0;
+  /** 当前波次已持续时间（满 45 秒触发【天魔狂暴】免控冲锋，彻底杜绝打不动也死不了的永动机！） */
+  public waveElapsedSec = 0;
+  public isWaveEnraged = false;
 
   public enemies: EnemyUnit[] = [];
   public projectiles: Projectile[] = [];
@@ -183,7 +190,11 @@ export class BattleSession {
     this.spiritStones = 120 + julingLv * 12 + chapterBonusSpirit;
     this.drawCount = 0;
     this.meltProgress = 0;
-    this.brushCount = 1 + Math.floor(danhuoLv / 10) + preBuffs.extraBrushes;
+    this.brushCount = Math.min(10, 1 + Math.floor(danhuoLv / 10) + preBuffs.extraBrushes);
+    this.temperLevel = 0;
+    this.soulHarvestStacks = 0;
+    this.waveElapsedSec = 0;
+    this.isWaveEnraged = false;
 
     this.wave = safeStartWave;
     this.endlessMode = mode === 'endless_tower';
@@ -384,6 +395,48 @@ export class BattleSession {
     );
   }
 
+  /** 获取当前【丹火淬阵】消耗灵石（后期百万溢出灵石的核心战力转化出口！） */
+  getTemperCost(): number {
+    return Math.round(240 * Math.pow(1.42, this.temperLevel));
+  }
+
+  /** 消耗灵石执行【丹火淬阵】：全盘永久增伤 +18%、攻速 +2.5%，并立即修复丹炉护盾！ */
+  temperArrayWithSpirit(): boolean {
+    if (this.runEnded || this.pendingRevivePrompt) return false;
+    const cost = this.getTemperCost();
+    if (this.spiritStones < cost) return false;
+    this.spiritStones -= cost;
+    this.temperLevel += 1;
+    this.furnace.addShield(Math.round(this.furnace.maxHp * 0.22));
+    this.sound.playMerge(true);
+    this.visualEvents.push({
+      kind: 'furnace_nova',
+      x: 0.5,
+      y: 0.9,
+      text: `丹火淬阵 Lv.${this.temperLevel} · 全军伤+${this.temperLevel * 18}%！`,
+      color: '#D97706'
+    });
+    return true;
+  }
+
+  private getUnlockedDrawPool() {
+    if (this.isTalentsFrozen()) return BASIC_CHARS;
+    return getActiveDrawPool(this.save.data.unlockedChars, this.save.data.disabledSecretChars);
+  }
+
+  /** 安全施加冰封（内置免控霸体韧性冷却，彻底根治无限永冻死锁Bug！） */
+  private applyFreezeWithImmunity(e: EnemyUnit, rawDuration: number): void {
+    if (this.isWaveEnraged) return;
+    if ((e.ccImmuneTimer ?? 0) > 0) {
+      e.slowTimer = Math.max(e.slowTimer, 1.5);
+      e.slowRatio = Math.max(e.slowRatio, 0.35);
+      return;
+    }
+    const dur = e.trait === 'boss' ? rawDuration * 0.45 : rawDuration;
+    e.freezeTimer = Math.max(e.freezeTimer, dur);
+    e.ccImmuneTimer = dur + (e.trait === 'boss' ? 3.8 : 2.6);
+  }
+
   getMeltThreshold(): number {
     return this.activeRelics.includes('relic_melt_master')
       ? 4
@@ -408,6 +461,8 @@ export class BattleSession {
     const globalAtkBonus =
       realm.atkBonusRatio +
       jianxinLv * 0.05 +
+      this.temperLevel * 0.18 +
+      this.soulHarvestStacks * 0.015 +
       (freeze ? 0 : this.save.data.unlockedIdioms.length * 0.03) +
       this.idiomAmpStacks * 0.08;
 
@@ -416,13 +471,20 @@ export class BattleSession {
       cell.col,
       this.activeRelics.includes('relic_zhen_master')
     );
-    const tierStyle = TIER_STYLES[tile.tier];
+    const tierStyle = TIER_STYLES[tile.tier] ?? TIER_STYLES[MAX_TILE_TIER];
+    const fusionTalentMult =
+      !freeze && cfg.kind === 'fusion' ? 1 + tal.wanfa * 0.05 : 1.0;
 
     const finalAtk = Math.round(
-      cfg.baseAtk * tierStyle.powerMult * (1 + globalAtkBonus + buffs.dmgBonus)
+      cfg.baseAtk * tierStyle.powerMult * (1 + globalAtkBonus + buffs.dmgBonus) * fusionTalentMult
     );
 
-    let speedMult = 1 + buffs.atkSpeedBonus + tile.blessSpeedBonus;
+    let speedMult =
+      1 +
+      buffs.atkSpeedBonus +
+      tile.blessSpeedBonus +
+      this.temperLevel * 0.025 +
+      (freeze ? 0 : tal.liuyun * 0.012);
     if (
       this.activeRelics.includes('relic_sword_haste') &&
       (tile.charKey === 'jian' || tile.charKey === 'fusion_yu' || tile.charKey === 'fusion_zhu')
@@ -502,9 +564,9 @@ export class BattleSession {
       }
       this.tutorialStep = 2;
     } else {
-      const zaohuaChance = this.isTalentsFrozen() ? 0 : this.save.data.talents.zaohua * 0.015;
+      const zaohuaChance = this.isTalentsFrozen() ? 0 : this.save.data.talents.zaohua * 0.014;
       const tier = this.rng.next() < zaohuaChance ? 2 : 1;
-      const picked = this.rng.pick(BASIC_CHARS);
+      const picked = this.rng.pick(this.getUnlockedDrawPool());
       const idx = this.rng.nextInt(0, empties.length - 1);
       cell = this.board.spawnTileAtEmpty(picked.key, tier, idx);
     }
@@ -529,7 +591,11 @@ export class BattleSession {
       return true;
     }
 
-    const preview = this.mergeRule.previewMerge(fromCell.tile, toCell.tile);
+    const preview = this.mergeRule.previewMerge(
+      fromCell.tile,
+      toCell.tile,
+      this.save.data.unlockedChars
+    );
     if (!preview.canMerge || !preview.resultCharKey || !preview.resultTier) {
       const tmp = toCell.tile;
       toCell.tile = fromCell.tile;
@@ -646,7 +712,13 @@ export class BattleSession {
     const cfg = ALL_CHARS_MAP[cell.tile.charKey];
     if (!cfg || cfg.kind === 'wildcard') return false;
     this.brushTargetCell = cell;
-    this.brushChoices = buildSmartBrushChoices(cell.tile, this.board.cells, this.rng);
+    this.brushChoices = buildSmartBrushChoices(
+      cell.tile,
+      this.board.cells,
+      this.rng,
+      this.save.data.unlockedChars,
+      this.save.data.disabledSecretChars
+    );
     this.selectingBrushTarget = false;
     this.sound.playClick();
     return true;
@@ -739,7 +811,7 @@ export class BattleSession {
 
   private upgradeLowestTiles(count: number): void {
     const candidates = this.board.cells
-      .filter((c) => c.tile && c.tile.tier < 6)
+      .filter((c) => c.tile && c.tile.tier < MAX_TILE_TIER)
       .sort((a, b) => a.tile!.tier - b.tile!.tier);
     for (let i = 0; i < Math.min(count, candidates.length); i++) {
       candidates[i].tile!.tier += 1;
@@ -761,8 +833,13 @@ export class BattleSession {
 
   setupWave(waveNum: number): void {
     this.wave = waveNum;
+    this.waveElapsedSec = 0;
+    this.isWaveEnraged = false;
     this.deadlockReportedInWave = false;
     const def = getWaveDefinition(waveNum);
+    const diffMult = this.isTalentsFrozen()
+      ? 1.0
+      : this.save.getActiveDifficultyConfig().enemyHpMult;
     this.waveTitle =
       this.mode === 'endless_tower'
         ? `万劫无尽榜 · 第 ${waveNum} 层`
@@ -776,9 +853,10 @@ export class BattleSession {
     const minions: WaveEnemyEntry[] = [];
     const bosses: WaveEnemyEntry[] = [];
     for (const g of def.groups) {
+      const scaledHp = Math.max(12, Math.round(g.baseHp * diffMult));
       for (let i = 0; i < g.count; i++) {
-        if (g.trait === 'boss') bosses.push({ ...g });
-        else minions.push({ ...g });
+        if (g.trait === 'boss') bosses.push({ ...g, baseHp: scaledHp });
+        else minions.push({ ...g, baseHp: scaledHp });
       }
     }
     const shuffledMinions = this.rng.shuffle(minions);
@@ -805,6 +883,26 @@ export class BattleSession {
     this.furnace.update(dt);
     if (this.wallBarrierTimer > 0) {
       this.wallBarrierTimer = Math.max(0, this.wallBarrierTimer - dt);
+    }
+
+    // 单波持续满 45 秒仍未肃清 -> 触发【天魔狂暴】（免控破墙高速冲炉，彻底根治永冻挂机不死循环！）
+    if (this.tutorialStep === 0 && (this.enemies.length > 0 || this.spawnQueue.length > 0)) {
+      this.waveElapsedSec += dt;
+      if (!this.isWaveEnraged && this.waveElapsedSec >= 45) {
+        this.isWaveEnraged = true;
+        this.sound.playUltimateChord();
+        for (const e of this.enemies) {
+          e.freezeTimer = 0;
+          e.knockbackVel = 0;
+        }
+        this.visualEvents.push({
+          kind: 'idiom_cast',
+          x: 0.5,
+          y: 0.36,
+          idiomName: '天魔狂暴·免控破阵！',
+          color: '#991B1B'
+        });
+      }
     }
 
     if (this.spawnQueue.length > 0) {
@@ -982,9 +1080,16 @@ export class BattleSession {
     const startX = 0.12 + (cell.col / 4) * 0.76;
     const startY = 0.98;
 
-    if (tile.charKey === 'lei' || tile.charKey === 'fusion_jie') {
+    if (
+      tile.charKey === 'lei' ||
+      tile.charKey === 'fusion_jie' ||
+      tile.charKey === 'xing' ||
+      tile.charKey === 'fusion_zhou'
+    ) {
       const hasChainRelic = this.activeRelics.includes('relic_thunder_chain');
-      const maxJumps = (tile.charKey === 'fusion_jie' ? 4 : 3) + (hasChainRelic ? 2 : 0);
+      const maxJumps =
+        (tile.charKey === 'fusion_zhou' ? 5 : tile.charKey === 'fusion_jie' || tile.charKey === 'xing' ? 4 : 3) +
+        (hasChainRelic ? 2 : 0);
       const sorted = [...this.enemies].sort((a, b) => b.y - a.y).slice(0, maxJumps);
       const pts: Array<{ x: number; y: number }> = [{ x: startX, y: startY }];
       let curDmg = atk;
@@ -992,9 +1097,10 @@ export class BattleSession {
       for (const e of sorted) {
         pts.push({ x: e.x, y: e.y });
         const isCrit = this.rng.next() < critRate;
+        const bossAmp = tile.charKey === 'fusion_zhou' && e.trait === 'boss' ? 1.65 : 1.0;
         this.damageEnemy(
           e,
-          isCrit ? curDmg * critMult : curDmg,
+          (isCrit ? curDmg * critMult : curDmg) * bossAmp,
           cfg.element,
           isCrit,
           armorPen,
@@ -1002,9 +1108,9 @@ export class BattleSession {
           cell
         );
         if (tile.charKey === 'fusion_jie') {
-          e.freezeTimer = Math.max(e.freezeTimer, 1.5);
+          this.applyFreezeWithImmunity(e, 1.35);
         }
-        curDmg *= 0.85;
+        curDmg *= 0.86;
       }
       this.visualEvents.push({
         kind: 'lightning_chain',
@@ -1016,13 +1122,19 @@ export class BattleSession {
       return;
     }
 
-    if (tile.charKey === 'fusion_yu') {
+    if (tile.charKey === 'sheng') {
+      const tierMult = (TIER_STYLES[tile.tier] ?? TIER_STYLES[6]).powerMult;
+      this.furnace.addShield(Math.round(8 * tierMult));
+    }
+
+    if (tile.charKey === 'fusion_yu' || tile.charKey === 'di') {
+      const salvoCnt = tile.charKey === 'fusion_yu' ? 3 : 2;
       const lowHpTargets = [...this.enemies].sort((a, b) => a.hp - b.hp);
-      for (let i = 0; i < 3; i++) {
+      for (let i = 0; i < salvoCnt; i++) {
         const tgt = lowHpTargets[i % lowHpTargets.length];
         const isCrit = this.rng.next() < critRate;
         this.spawnProjectile(
-          startX + (i - 1) * 0.03,
+          startX + (i - 0.5) * 0.03,
           startY,
           tgt,
           cfg.element,
@@ -1037,7 +1149,7 @@ export class BattleSession {
           0,
           0,
           1,
-          '#2F9E77'
+          tile.charKey === 'di' ? '#9333EA' : '#2F9E77'
         );
       }
       return;
@@ -1145,6 +1257,82 @@ export class BattleSession {
         0,
         1,
         '#2F6FD0'
+      );
+    } else if (tile.charKey === 'zhan' || tile.charKey === 'fusion_lu') {
+      this.spawnProjectile(
+        startX,
+        startY,
+        frontTarget,
+        cfg.element,
+        'zhu_sword',
+        hitDmg,
+        isCrit,
+        armorPen,
+        true,
+        tile.charKey === 'fusion_lu' ? 0.14 : 0,
+        2,
+        0,
+        0,
+        tile.charKey === 'fusion_lu' ? atk * 0.6 : 0,
+        1.35,
+        '#991B1B'
+      );
+    } else if (tile.charKey === 'du') {
+      this.spawnProjectile(
+        startX,
+        startY,
+        frontTarget,
+        cfg.element,
+        'wind',
+        hitDmg,
+        isCrit,
+        armorPen,
+        trueStrike,
+        0.1,
+        2,
+        0,
+        1.5,
+        Math.max(atk * 0.45, frontTarget.maxHp * 0.016),
+        1,
+        '#15803D'
+      );
+    } else if (tile.charKey === 'hun') {
+      this.spawnProjectile(
+        startX,
+        startY,
+        frontTarget,
+        cfg.element,
+        'ice',
+        hitDmg,
+        isCrit,
+        armorPen,
+        true,
+        0.09,
+        2,
+        0,
+        3.2,
+        0,
+        1.2,
+        '#1D4ED8'
+      );
+    } else if (tile.charKey === 'long') {
+      this.spawnProjectile(
+        startX,
+        startY,
+        frontTarget,
+        cfg.element,
+        'fen_wave',
+        hitDmg,
+        isCrit,
+        armorPen,
+        trueStrike,
+        0.16,
+        5,
+        0,
+        0,
+        atk * 0.55,
+        1.25,
+        '#B91C1C'
       );
     } else if (tile.charKey === 'feng') {
       this.spawnProjectile(
@@ -1272,11 +1460,9 @@ export class BattleSession {
               e.burnTimer = 3.0;
               e.burnDps = Math.max(e.burnDps, p.burnDps);
             }
-            if (p.knockback > 0) {
-              e.knockbackVel = Math.max(
-                e.knockbackVel,
-                e.trait === 'boss' ? p.knockback * 0.3 : p.knockback
-              );
+            if (p.knockback > 0 && !this.isWaveEnraged && (e.ccImmuneTimer ?? 0) <= 0 && e.trait !== 'boss') {
+              e.knockbackVel = Math.max(e.knockbackVel, p.knockback);
+              e.ccImmuneTimer = 1.4;
             }
 
             if (p.splashRadius > 0) {
@@ -1352,52 +1538,57 @@ export class BattleSession {
     }
 
     const extraPen = counterRes.relation === 'counter' ? 0.2 : 0;
-    const finalDmg = Math.max(
+    let finalDmg = Math.max(
       1,
       Math.round(applyArmorDamage(rawDmg * mult, e.armor, armorPen + extraPen))
     );
+
+    // 【斩 / 戮】庚金斩魄：对生命低于 30% 的小怪直接处决斩杀，对残血 Boss 造成 2.2 倍处决暴击！
+    if (
+      sourceCell?.tile &&
+      (sourceCell.tile.charKey === 'zhan' || sourceCell.tile.charKey === 'fusion_lu') &&
+      e.hp / e.maxHp <= 0.32
+    ) {
+      if (e.trait !== 'boss') {
+        finalDmg = Math.max(finalDmg, Math.ceil(e.hp));
+      } else {
+        finalDmg = Math.round(finalDmg * 2.2);
+      }
+    }
+
     e.hp -= finalDmg;
     e.hitFlashTimer = 0.07;
 
-    if (counterRes.relation === 'counter' && isCrit) {
+    // 飘字防糊屏优化：同一目标 0.2s 内节流高频跳字，并使用万/亿单位简写！
+    const canPopText = (e.floatTextCd ?? 0) <= 0;
+    const dmgStr = formatCompactNum(finalDmg);
+    const jitterX = e.x + (this.rng.next() - 0.5) * 0.05;
+    if (counterRes.relation === 'counter' && isCrit && canPopText) {
+      e.floatTextCd = 0.2;
       this.visualEvents.push({
         kind: 'float_text',
-        x: e.x,
-        y: e.y - 0.038,
-        text: `克制暴击! ${finalDmg}`,
+        x: jitterX,
+        y: e.y - 0.036,
+        text: `克暴!${dmgStr}`,
         color: '#C83E37'
       });
-    } else if (counterRes.relation === 'counter') {
+    } else if (counterRes.relation === 'counter' && canPopText) {
+      e.floatTextCd = 0.22;
       this.visualEvents.push({
         kind: 'float_text',
-        x: e.x,
-        y: e.y - 0.032,
-        text: `克制! ${finalDmg}`,
+        x: jitterX,
+        y: e.y - 0.03,
+        text: `克!${dmgStr}`,
         color: '#D97706'
       });
-    } else if (isCrit) {
+    } else if (isCrit && canPopText) {
+      e.floatTextCd = 0.22;
       this.visualEvents.push({
         kind: 'float_text',
-        x: e.x,
-        y: e.y - 0.032,
-        text: `暴击 ${finalDmg}`,
+        x: jitterX,
+        y: e.y - 0.03,
+        text: `暴${dmgStr}`,
         color: '#C83E37'
-      });
-    } else if (counterRes.relation === 'resisted' && this.rng.next() < 0.45) {
-      this.visualEvents.push({
-        kind: 'float_text',
-        x: e.x,
-        y: e.y - 0.028,
-        text: `抵抗 ${finalDmg}`,
-        color: '#5C6B7A'
-      });
-    } else if (finalDmg >= 60) {
-      this.visualEvents.push({
-        kind: 'float_text',
-        x: e.x,
-        y: e.y - 0.028,
-        text: `${finalDmg}`,
-        color: '#1F1B18'
       });
     }
 
@@ -1416,16 +1607,21 @@ export class BattleSession {
   }
 
   private updateEnemies(dt: number): void {
-    const blockedByWall = this.wallBarrierTimer > 0;
+    const blockedByWall = this.wallBarrierTimer > 0 && !this.isWaveEnraged;
+    const enrageSpeedMult = this.isWaveEnraged
+      ? 1.55 + Math.min(2.5, (this.waveElapsedSec - 45) * 0.12)
+      : 1.0;
 
     for (let i = this.enemies.length - 1; i >= 0; i--) {
       const e = this.enemies[i];
       if (e.hitFlashTimer > 0) e.hitFlashTimer = Math.max(0, e.hitFlashTimer - dt);
       if (e.slowTimer > 0) e.slowTimer = Math.max(0, e.slowTimer - dt);
       if (e.freezeTimer > 0) e.freezeTimer = Math.max(0, e.freezeTimer - dt);
+      if ((e.ccImmuneTimer ?? 0) > 0) e.ccImmuneTimer = Math.max(0, (e.ccImmuneTimer ?? 0) - dt);
+      if ((e.floatTextCd ?? 0) > 0) e.floatTextCd = Math.max(0, (e.floatTextCd ?? 0) - dt);
 
       if (e.regenPerSec > 0 && e.hp > 0 && e.hp < e.maxHp && e.freezeTimer <= 0) {
-        const suppress = e.slowTimer > 0 || e.burnTimer > 0 ? 0.35 : 1.0;
+        const suppress = e.slowTimer > 0 || e.burnTimer > 0 ? 0.25 : 1.0;
         e.hp = Math.min(e.maxHp, e.hp + e.regenPerSec * suppress * dt);
       }
 
@@ -1440,7 +1636,11 @@ export class BattleSession {
         continue;
       }
 
-      const reachedFurnace = this.pathStrategy.advanceEnemy(e, dt, blockedByWall);
+      const reachedFurnace = this.pathStrategy.advanceEnemy(
+        e,
+        dt * enrageSpeedMult,
+        blockedByWall
+      );
       if (reachedFurnace) {
         const frontShieldTiles = this.board.cells.filter(
           (c) =>
@@ -1448,18 +1648,28 @@ export class BattleSession {
             c.tile &&
             (c.tile.charKey === 'dun' || c.tile.charKey === 'fusion_lian')
         );
-        if (frontShieldTiles.length > 0 && e.trait !== 'boss') {
-          e.hp -= 30 * frontShieldTiles.length;
+        if (frontShieldTiles.length > 0 && e.trait !== 'boss' && !this.isWaveEnraged) {
+          e.hp -= 35 * frontShieldTiles.length;
         }
 
-        const furnaceDmg =
+        // 修复高层固定撞击伤害过低导致不破盾不掉血的Bug：按丹炉最大血量百分比 + 狂暴翻倍结算！
+        const maxHpRatio =
           e.bossRank === 'final100'
-            ? 65
+            ? 0.72
             : e.bossRank === 'major50'
-              ? 52
+              ? 0.56
               : e.trait === 'boss'
-                ? 36
-                : 12;
+                ? 0.42
+                : 0.14;
+        const diffAtk = this.isTalentsFrozen()
+          ? 1.0
+          : this.save.getActiveDifficultyConfig().enemyAtkMult;
+        const furnaceDmg = Math.max(
+          12,
+          Math.round(
+            this.furnace.maxHp * maxHpRatio * diffAtk * (this.isWaveEnraged ? 1.85 : 1.0)
+          )
+        );
         const status = this.furnace.takeDamage(furnaceDmg);
         this.enemies.splice(i, 1);
 
@@ -1493,8 +1703,21 @@ export class BattleSession {
     this.spiritStones += e.bounty;
     this.furnace.addQi((e.trait === 'boss' ? 40 : 2.2) * this.getQiGainMult());
 
+    // 若场上存在秘传字【魂】，每次杀敌汲魂叠加本局伤害（上限 120 层 = +180% 伤害）
+    if (
+      this.soulHarvestStacks < 120 &&
+      this.board.cells.some((c) => c.tile?.charKey === 'hun' || c.tile?.charKey === 'fusion_lu')
+    ) {
+      this.soulHarvestStacks += 1;
+    }
+
     if (e.trait === 'boss') {
-      this.brushCount += e.bossRank === 'major50' || e.bossRank === 'final100' ? 2 : 1;
+      const addBrushes = e.bossRank === 'major50' || e.bossRank === 'final100' ? 2 : 1;
+      if (this.brushCount < 10) {
+        this.brushCount = Math.min(10, this.brushCount + addBrushes);
+      } else {
+        this.spiritStones += 120 * addBrushes;
+      }
       if (e.bossRank === 'major50' || e.bossRank === 'final100') {
         const cell = this.board.spawnTileAtEmpty('wildcard_dao', 4, 0);
         if (!cell) this.spiritStones += 120;
@@ -1568,7 +1791,7 @@ export class BattleSession {
 
     for (const e of this.enemies) {
       if (idiom.id === 'bing_huo_liang_chong') {
-        e.freezeTimer = Math.max(e.freezeTimer, 2.2);
+        this.applyFreezeWithImmunity(e, 1.8);
       }
       const bossMod = e.trait === 'boss' ? BALANCE_CONSTANTS.IDIOM_BOSS_DMG_MULT : 1.0;
       this.damageEnemy(e, baseUltDmg * bossMod, idiom.element, true, 0.35, true);
@@ -1599,7 +1822,11 @@ export class BattleSession {
     }
 
     if (clearedWave % 5 === 0) {
-      this.brushCount += 1;
+      if (this.brushCount < 10) {
+        this.brushCount += 1;
+      } else {
+        this.spiritStones += 100;
+      }
       const available = RELIC_POOL.filter(
         (r) => r.instantEffect || !this.activeRelics.includes(r.id)
       );
@@ -1680,6 +1907,8 @@ export class BattleSession {
       furnaceShield: this.furnace.shield,
       furnaceQi: this.furnace.qi,
       goldenBodyUsed: !this.furnace.goldenBodyAvailable,
+      reviveUsed: this.reviveUsed,
+      temperLevel: this.temperLevel,
       activeRelics: [...this.activeRelics],
       cells: this.board.cells.map((c) => ({
         row: c.row,
@@ -1703,6 +1932,8 @@ export class BattleSession {
     this.furnace.shield = snap.furnaceShield;
     this.furnace.qi = snap.furnaceQi;
     this.furnace.goldenBodyAvailable = !snap.goldenBodyUsed;
+    this.reviveUsed = Boolean(snap.reviveUsed);
+    this.temperLevel = snap.temperLevel ?? 0;
     this.activeRelics = [...snap.activeRelics];
 
     this.board.reset();

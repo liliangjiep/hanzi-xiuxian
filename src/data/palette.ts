@@ -125,5 +125,52 @@ export const TIER_STYLES: Record<number, TierVisualStyle> = {
     border: '#C83E37',
     glow: 'rgba(200, 62, 55, 0.55)',
     textColor: '#5A110E'
+  },
+  7: {
+    tier: 7,
+    name: '圣品',
+    sealChar: '圣',
+    powerMult: 145.0,
+    juProducePer3s: 620,
+    jadeTop: '#E2FBF5',
+    jadeBottom: '#6EE7B7',
+    border: '#047857',
+    glow: 'rgba(4, 120, 87, 0.58)',
+    textColor: '#064E3B'
+  },
+  8: {
+    tier: 8,
+    name: '帝品',
+    sealChar: '帝',
+    powerMult: 350.0,
+    juProducePer3s: 1300,
+    jadeTop: '#F5E8FF',
+    jadeBottom: '#C084FC',
+    border: '#6B21A8',
+    glow: 'rgba(107, 33, 168, 0.62)',
+    textColor: '#3B0764'
+  },
+  9: {
+    tier: 9,
+    name: '鸿蒙',
+    sealChar: '鸿',
+    powerMult: 860.0,
+    juProducePer3s: 2800,
+    jadeTop: '#FFF7D6',
+    jadeBottom: '#F59E0B',
+    border: '#991B1B',
+    glow: 'rgba(217, 119, 6, 0.72)',
+    textColor: '#7F1D1D'
   }
 };
+
+export const MAX_TILE_TIER = 9;
+
+/** 大数值清爽简写（防止高阶神品字块或高层伤害撑爆文字框） */
+export function formatCompactNum(val: number): string {
+  const n = Math.round(val);
+  if (n >= 100000000) return `${(n / 100000000).toFixed(1)}亿`;
+  if (n >= 100000) return `${Math.round(n / 10000)}万`;
+  if (n >= 10000) return `${(n / 10000).toFixed(1)}万`;
+  return `${n}`;
+}

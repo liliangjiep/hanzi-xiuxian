@@ -1,10 +1,9 @@
 import { SoundEngine } from '../audio/SoundEngine';
 import { BALANCE_CONSTANTS } from '../config/featureFlags';
-import { ALL_CHARS_MAP, BASIC_CHARS, getCharPanelAtk } from '../data/chars';
+import { ALL_CHARS_MAP, getActiveDrawPool, getCharPanelAtk } from '../data/chars';
 import { ELEMENT_META, getElementCounterResult, getWeaknessHint } from '../data/elements';
 import { getLitIdioms, isProtectedFromAutoMerge } from '../data/idioms';
-
-const JU_PRODUCE_BY_TIER = [0, 4, 10, 24, 56, 130, 300];
+import { TIER_STYLES } from '../data/palette';
 import { getRealmStage } from '../data/talents';
 import { applyArmorDamage, getWaveDefinition, WaveEnemyEntry } from '../data/waves';
 import { VisualEvent } from './BattleSession';
@@ -134,6 +133,8 @@ export function isTaihuangMeleeChar(charKey: string): boolean {
   return (
     charKey === 'dun' ||
     charKey === 'jian' ||
+    charKey === 'zhan' ||
+    charKey === 'fusion_lu' ||
     charKey === 'fusion_lian' ||
     charKey === 'wildcard_dao'
   );
@@ -330,7 +331,8 @@ export class TaihuangSession {
     this.drawCount += 1;
     const zaohuaRate = this.save.data.talents.zaohua * 0.014;
     const tier = this.rng.next() < zaohuaRate ? 2 : 1;
-    const picked = this.rng.pick(BASIC_CHARS);
+    const pool = getActiveDrawPool(this.save.data.unlockedChars, this.save.data.disabledSecretChars);
+    const picked = this.rng.pick(pool);
     const slot = this.rng.pick(empties);
     this.spawnTileOnPad(slot, picked.key, tier);
     this.inspectedPad = slot;
@@ -358,7 +360,11 @@ export class TaihuangSession {
       return true;
     }
 
-    const prev = this.mergeRule.previewMerge(from.tile, to.tile);
+    const prev = this.mergeRule.previewMerge(
+      from.tile,
+      to.tile,
+      this.save.data.unlockedChars
+    );
     if (!prev.canMerge || !prev.resultCharKey || !prev.resultTier) {
       const tmp = to.tile;
       to.tile = from.tile;
@@ -468,7 +474,13 @@ export class TaihuangSession {
   openBrushOnPad(pad: TaihuangPad): boolean {
     if (this.brushCount <= 0 || !pad.tile || pad.tile.charKey === 'wildcard_dao') return false;
     this.brushTargetPad = pad;
-    this.brushChoices = buildSmartBrushChoices(pad.tile, this.asBoardCells(), this.rng);
+    this.brushChoices = buildSmartBrushChoices(
+      pad.tile,
+      this.asBoardCells(),
+      this.rng,
+      this.save.data.unlockedChars,
+      this.save.data.disabledSecretChars
+    );
     this.selectingBrushTarget = false;
     this.sound.playClick();
     return true;
@@ -494,7 +506,8 @@ export class TaihuangSession {
     this.spiritStones += bonusSpirit;
     const empty = this.pads.find((p) => p.unlocked && !p.tile);
     if (empty) {
-      this.spawnTileOnPad(empty, isAdVideo ? 'wildcard_dao' : this.rng.pick(BASIC_CHARS).key, 2);
+      const pool = getActiveDrawPool(this.save.data.unlockedChars, this.save.data.disabledSecretChars);
+      this.spawnTileOnPad(empty, isAdVideo ? 'wildcard_dao' : this.rng.pick(pool).key, 2);
       this.refreshIdioms();
     }
     this.sound.playUltimateChord();
@@ -780,7 +793,7 @@ export class TaihuangSession {
         p.tile.produceTimer += dt;
         if (p.tile.produceTimer >= 3.0) {
           p.tile.produceTimer -= 3.0;
-          const base = JU_PRODUCE_BY_TIER[p.tile.tier] ?? 6;
+          const base = TIER_STYLES[p.tile.tier]?.juProducePer3s ?? 6;
           const softMult = activeJuCount > BALANCE_CONSTANTS.MAX_ACTIVE_JU ? 0.5 : 1.0;
           const xianMult = p.tile.charKey === 'fusion_xian' ? 1.8 : 1.0;
           const gain = Math.max(2, Math.round(base * softMult * xianMult));

@@ -68,24 +68,34 @@ export function getCharFigurineKey(charKey: string): AssetKey {
     case 'fusion_lian':
       return 'unit_melee_guard';
     case 'jian':
+    case 'zhan':
+    case 'fusion_lu':
       return 'unit_melee_blade';
     case 'fusion_yu':
+    case 'di':
       return 'unit_ranged_sword';
     case 'lei':
+    case 'xing':
     case 'fusion_zhu':
+    case 'fusion_zhou':
       return 'unit_ranged_thunder';
     case 'huo':
     case 'fusion_fen':
       return 'unit_ranged_mage';
     case 'bing':
+    case 'hun':
     case 'fusion_jie':
       return 'unit_ranged_ice';
     case 'feng':
+    case 'du':
       return 'unit_ranged_wind';
     case 'zhen':
     case 'ju':
     case 'fusion_xian':
       return 'unit_support_array';
+    case 'sheng':
+      return 'unit_patriarch';
+    case 'long':
     case 'wildcard_dao':
     default:
       return 'unit_summon_qilin';

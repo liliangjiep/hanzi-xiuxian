@@ -115,35 +115,42 @@ export class GridBoard {
       const nb = this.getCell(row + dr, col + dc);
       if (!nb?.tile) continue;
       if (nb.tile.charKey === 'zhen') {
-        const tierBoost = 1 + (nb.tile.tier - 1) * 0.18;
+        const tierBoost = 1 + (nb.tile.tier - 1) * 0.16;
         atkSpeedBonus += 0.35 * tierBoost * relicMult;
         dmgBonus += 0.25 * tierBoost * relicMult;
         critRateBonus += 0.08 * relicMult;
+      } else if (nb.tile.charKey === 'xing') {
+        atkSpeedBonus += 0.22;
       } else if (nb.tile.charKey === 'ju') {
         dropSpiritBonus += 0.3;
       }
     }
 
+    // 修复多个【仙】字指数连乘导致几百万灵石溢出的Bug：改为线性叠加上限 4.5 倍，并加入【圣】字九宫圣光增伤
+    let extraProduceAdd = 0;
     for (let dr = -1; dr <= 1; dr++) {
       for (let dc = -1; dc <= 1; dc++) {
         if (dr === 0 && dc === 0) continue;
         const nb = this.getCell(row + dr, col + dc);
         if (nb?.tile?.charKey === 'fusion_xian') {
-          const tierBoost = 1 + (nb.tile.tier - 1) * 0.2;
-          atkSpeedBonus += 0.5 * tierBoost * relicMult;
-          critRateBonus += 0.12 * relicMult;
-          dropSpiritBonus += 1.0;
-          produceMult *= 2;
+          const tierBoost = 1 + (nb.tile.tier - 1) * 0.15;
+          atkSpeedBonus += 0.35 * tierBoost * relicMult;
+          critRateBonus += 0.08 * relicMult;
+          dropSpiritBonus += 0.45;
+          extraProduceAdd += 0.65;
+        } else if (nb?.tile?.charKey === 'sheng') {
+          dmgBonus += 0.35 + (nb.tile.tier - 1) * 0.06;
         }
       }
     }
 
     const selfTile = this.getCell(row, col)?.tile;
     if (selfTile?.charKey === 'fusion_xian') {
-      produceMult *= 2;
+      extraProduceAdd += 0.8;
     }
+    produceMult = Math.min(4.5, 1 + extraProduceAdd);
 
-    return { atkSpeedBonus, dmgBonus, critRateBonus, dropSpiritBonus, produceMult };
+    return { atkSpeedBonus: Math.min(2.6, atkSpeedBonus), dmgBonus, critRateBonus, dropSpiritBonus, produceMult };
   }
 
   autoMergeTier1(): number {

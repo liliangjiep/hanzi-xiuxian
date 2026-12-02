@@ -64,6 +64,11 @@ export interface CharConfig {
   armorPen: number; // 0..1 护甲穿透率
   trueStrike: boolean; // 是否必中（无视闪避）
   colorAccent: string;
+  /** 解锁途径：默认基础字 / 修为参悟购买 / 指定模式通关觉醒 */
+  unlockSource?: 'default' | 'shop_cultivation' | 'stage_clear';
+  unlockRealmIndex?: number;
+  unlockCostCultivation?: number;
+  unlockRequirementText?: string;
 }
 
 export interface FusionRecipe {
@@ -139,6 +144,8 @@ export interface EnemyUnit {
   slowTimer: number;
   slowRatio: number;
   freezeTimer: number;
+  ccImmuneTimer?: number; // 解冻后免控霸体冷却（根治永冻死锁Bug！）
+  floatTextCd?: number;   // 高频受击飘字节流计时（防止出怪口文字糊屏）
   burnTimer: number;
   burnDps: number;
   hitFlashTimer: number;
@@ -224,6 +231,8 @@ export interface BattleSnapshot {
   furnaceShield: number;
   furnaceQi: number;
   goldenBodyUsed: boolean;
+  reviveUsed?: boolean;
+  temperLevel?: number;
   activeRelics: string[];
   cells: Array<{
     row: number;

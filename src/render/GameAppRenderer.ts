@@ -12,12 +12,14 @@ import {
   BASIC_CHARS,
   FUSION_CHARS,
   FUSION_RECIPES,
-  getCharPanelAtk
+  getCharPanelAtk,
+  isFusionRecipeUnlocked,
+  SECRET_UNLOCK_CHARS
 } from '../data/chars';
 import { ELEMENT_META, getWeaknessHint } from '../data/elements';
 import { IDIOMS } from '../data/idioms';
 import { buildLeaderboard, LeaderboardTab } from '../data/leaderboard';
-import { PALETTE, TIER_STYLES } from '../data/palette';
+import { formatCompactNum, PALETTE, TIER_STYLES } from '../data/palette';
 import { getPvpArenaConfig } from '../data/pvpArenas';
 import {
   getRealmAvatarPower,
@@ -44,7 +46,7 @@ interface HitButton {
   onClick: () => void;
 }
 
-type CodexTab = 'fusion' | 'idiom' | 'basic' | 'counter_boss';
+type CodexTab = 'fusion' | 'secret' | 'basic' | 'idiom' | 'counter_boss';
 type RealmEraTab = 'mortal' | 'immortal';
 
 export class GameAppRenderer {
@@ -606,8 +608,16 @@ export class GameAppRenderer {
       {
         id: 'nav_shop',
         title: '万宝仙阁',
-        sub: '修为商城',
-        dot: this.save.canClaimDailyShopGift(),
+        sub: '秘传字/法宝',
+        dot:
+          this.save.canClaimDailyShopGift() ||
+          SECRET_UNLOCK_CHARS.some(
+            (c) =>
+              c.unlockSource === 'shop_cultivation' &&
+              !this.save.data.unlockedChars.includes(c.key) &&
+              this.save.data.realmIndex >= (c.unlockRealmIndex ?? 0) &&
+              this.save.data.cultivation >= (c.unlockCostCultivation ?? 999999)
+          ),
         action: () => {
           this.sound.playClick();
           this.screen = 'shop';
@@ -776,7 +786,20 @@ export class GameAppRenderer {
     ctx.fillStyle = this.session.isBossWave ? PALETTE.cinnabar : PALETTE.inkChar;
     ctx.fillText(this.session.waveTitle, centerX, barH * 0.34, w - 138);
 
-    if (this.session.activeIdioms.length > 0) {
+    if (this.session.isWaveEnraged) {
+      ctx.font = `bold 11px ${SERIF_FONT}`;
+      ctx.fillStyle = '#991B1B';
+      ctx.fillText('🔥【天魔狂暴】妖兽已免控加速冲炉！速用淬阵或雷符破局！', centerX, barH * 0.74, w - 138);
+    } else if (this.session.waveElapsedSec >= 33) {
+      ctx.font = `bold 11px ${SERIF_FONT}`;
+      ctx.fillStyle = PALETTE.cinnabar;
+      ctx.fillText(
+        `⚠️ 距天魔狂暴免控仅余 ${Math.max(1, Math.ceil(45 - this.session.waveElapsedSec))} 秒！`,
+        centerX,
+        barH * 0.74,
+        w - 138
+      );
+    } else if (this.session.activeIdioms.length > 0) {
       const badgeStr = this.session.activeIdioms
         .map((i) => `印【${i.name}·${ELEMENT_META[i.element].short}】`)
         .join(' ');
@@ -845,7 +868,13 @@ export class GameAppRenderer {
       const r = e.radius;
       const elemMeta = ELEMENT_META[e.element];
 
-      if (e.freezeTimer > 0) {
+      if (this.session.isWaveEnraged) {
+        ctx.beginPath();
+        ctx.arc(ex, ey, r + 5.5, 0, Math.PI * 2);
+        ctx.strokeStyle = '#DC2626';
+        ctx.lineWidth = 2.6;
+        ctx.stroke();
+      } else if (e.freezeTimer > 0) {
         ctx.beginPath();
         ctx.arc(ex, ey, r + 5, 0, Math.PI * 2);
         ctx.strokeStyle = PALETTE.iceBlue;
@@ -1103,30 +1132,64 @@ export class GameAppRenderer {
     ctx.lineTo(w - 16, cy + 4);
     ctx.stroke();
 
-    const hpBarW = Math.min(118, w * 0.3);
-    const hpBarX = 18;
-    const hpBarY = cy - 8;
-    drawRoundedRect(ctx, hpBarX, hpBarY, hpBarW, 11, 5.5);
+    const hpBarW = Math.min(108, w * 0.28);
+    const hpBarX = 12;
+    const hpBarY = cy - 13;
+    drawRoundedRect(ctx, hpBarX, hpBarY, hpBarW, 9, 4.5);
     ctx.fillStyle = 'rgba(31, 27, 24, 0.22)';
     ctx.fill();
 
     const hpPct = Math.max(0, Math.min(1, this.session.furnace.hp / this.session.furnace.maxHp));
     if (hpPct > 0) {
-      drawRoundedRect(ctx, hpBarX, hpBarY, hpBarW * hpPct, 11, 5.5);
+      drawRoundedRect(ctx, hpBarX, hpBarY, hpBarW * hpPct, 9, 4.5);
       ctx.fillStyle = PALETTE.jadeGreen;
       ctx.fill();
     }
 
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
-    ctx.font = `bold 11px ${SERIF_FONT}`;
+    ctx.font = `bold 10px ${SERIF_FONT}`;
     ctx.fillStyle = PALETTE.inkChar;
-    const shieldStr = this.session.furnace.shield > 0 ? ` +盾${this.session.furnace.shield}` : '';
+    const shieldStr =
+      this.session.furnace.shield > 0
+        ? `+盾${formatCompactNum(this.session.furnace.shield)}`
+        : '';
     ctx.fillText(
-      `丹炉 ${this.session.furnace.hp}/${this.session.furnace.maxHp}${shieldStr}`,
+      `炉${formatCompactNum(this.session.furnace.hp)}${shieldStr}`,
       hpBarX,
-      hpBarY - 9
+      hpBarY - 8,
+      hpBarW + 24
     );
+
+    // 【核心新增】丹炉左下【🔥淬阵升威】按钮：无限消耗溢出灵石永久提升本局全军攻击力与护盾！
+    const temperCost = this.session.getTemperCost();
+    const canTemper = this.session.spiritStones >= temperCost;
+    const tpW = hpBarW + 16;
+    const tpH = 22;
+    const tpY = hpBarY + 13;
+    drawRoundedRect(ctx, hpBarX, tpY, tpW, tpH, 7);
+    ctx.fillStyle = canTemper ? '#C83E37' : PALETTE.boardSlotBg;
+    ctx.fill();
+    ctx.strokeStyle = canTemper ? PALETTE.goldBright : PALETTE.boardLine;
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+    ctx.textAlign = 'center';
+    ctx.font = `bold 9.5px ${SERIF_FONT}`;
+    ctx.fillStyle = canTemper ? '#FAF6EE' : PALETTE.inkMuted;
+    ctx.fillText(
+      `🔥淬阵Lv.${this.session.temperLevel}(${formatCompactNum(temperCost)}灵)`,
+      hpBarX + tpW / 2,
+      tpY + tpH / 2,
+      tpW - 4
+    );
+    this.registerButton('btn_temper_spirit', hpBarX, tpY, tpW, tpH, () => {
+      if (!this.session.temperArrayWithSpirit()) {
+        this.sound.playClick();
+        this.showToast(
+          `丹火淬阵需 ${formatCompactNum(temperCost)} 灵石：每级使全场字块伤害永久+18%并叠盾！`
+        );
+      }
+    });
 
     const qiRatio = this.session.furnace.qi / 100;
     const ready = qiRatio >= 1;
@@ -2102,25 +2165,26 @@ export class GameAppRenderer {
     ctx.fillText('属性面板 & 克制速查录', w / 2 + 24, 31);
 
     const tabs: Array<{ id: CodexTab; label: string }> = [
-      { id: 'fusion', label: '绝世融合(6)' },
-      { id: 'idiom', label: '四字神通(4)' },
-      { id: 'basic', label: '基础八字(8)' },
-      { id: 'counter_boss', label: '五灵克制&Boss' }
+      { id: 'fusion', label: '融合(8)' },
+      { id: 'secret', label: '秘传字(7)' },
+      { id: 'basic', label: '基础(8)' },
+      { id: 'idiom', label: '神通(4)' },
+      { id: 'counter_boss', label: '克制&Boss' }
     ];
-    const tabGap = 6;
-    const tabW = (w - 24 - tabGap * 3) / 4;
+    const tabGap = 4;
+    const tabW = (w - 20 - tabGap * 4) / 5;
     const tabY = 60;
     tabs.forEach((t, i) => {
-      const tx = 12 + i * (tabW + tabGap);
+      const tx = 10 + i * (tabW + tabGap);
       const active = this.codexTab === t.id;
-      drawRoundedRect(ctx, tx, tabY, tabW, 36, 8);
+      drawRoundedRect(ctx, tx, tabY, tabW, 36, 7);
       ctx.fillStyle = active ? PALETTE.cinnabar : PALETTE.boardSlotBg;
       ctx.fill();
       ctx.strokeStyle = active ? PALETTE.goldBright : PALETTE.boardLine;
       ctx.stroke();
-      ctx.font = `bold 12px ${SERIF_FONT}`;
+      ctx.font = `bold 11px ${SERIF_FONT}`;
       ctx.fillStyle = active ? '#FAF6EE' : PALETTE.inkChar;
-      ctx.fillText(t.label, tx + tabW / 2, tabY + 18, tabW - 6);
+      ctx.fillText(t.label, tx + tabW / 2, tabY + 18, tabW - 4);
       this.registerButton(`tab_${t.id}`, tx, tabY, tabW, 36, () => {
         this.sound.playClick();
         this.codexTab = t.id;
@@ -2132,61 +2196,104 @@ export class GameAppRenderer {
       ctx.fillRect(0, 108, w, h - 108);
     }
 
-    const startY = 120;
-    const availH = h - startY - 12;
+    const startY = 116;
+    const availH = h - startY - 10;
 
     if (this.codexTab === 'fusion') {
-      const cardH = Math.min(96, Math.floor((availH - 30) / 6));
-      FUSION_RECIPES.forEach((rec, i) => {
+      const cardH = Math.min(74, Math.floor((availH - 7 * 4) / 8));
+      FUSION_CHARS.forEach((fCfg, i) => {
+        const rec = FUSION_RECIPES.find((r) => r.resultKey === fCfg.key)!;
         const aCfg = ALL_CHARS_MAP[rec.a];
         const bCfg = ALL_CHARS_MAP[rec.b];
-        const fCfg = FUSION_CHARS[i];
         const elem = ELEMENT_META[fCfg.element];
-        const cy = startY + i * (cardH + 5);
+        const unlocked = isFusionRecipeUnlocked(fCfg.key, this.save.data.unlockedChars);
+        const cy = startY + i * (cardH + 4);
 
-        drawRoundedRect(ctx, 14, cy, w - 28, cardH, 9);
-        ctx.fillStyle = '#FAF6EE';
+        drawRoundedRect(ctx, 14, cy, w - 28, cardH, 8);
+        ctx.fillStyle = unlocked ? '#FAF6EE' : 'rgba(229, 220, 204, 0.85)';
         ctx.fill();
-        ctx.strokeStyle = PALETTE.boardLine;
-        ctx.lineWidth = 1.2;
+        ctx.strokeStyle = unlocked ? PALETTE.boardLine : PALETTE.cinnabar;
+        ctx.lineWidth = 1.1;
         ctx.stroke();
 
-        const iconSz = Math.min(54, cardH - 12);
-        const surf = this.tileCache.getTileSurface(fCfg.key, 2, iconSz);
-        ctx.drawImage(surf, 22, cy + (cardH - iconSz) / 2, iconSz, iconSz);
+        const iconSz = Math.min(48, cardH - 10);
+        const surf = this.tileCache.getTileSurface(fCfg.key, unlocked ? 6 : 2, iconSz);
+        ctx.drawImage(surf, 20, cy + (cardH - iconSz) / 2, iconSz, iconSz);
 
-        const textX = 28 + iconSz;
+        const textX = 26 + iconSz;
         ctx.textAlign = 'left';
-        ctx.font = `bold 13px ${SERIF_FONT}`;
+        ctx.font = `bold 12px ${SERIF_FONT}`;
         ctx.fillStyle = PALETTE.inkChar;
         ctx.fillText(
-          `【${aCfg.hanzi}+${bCfg.hanzi}】→ ${fCfg.hanzi}·${fCfg.subtitle} [${elem.short}属]`,
+          `【${aCfg?.hanzi}+${bCfg?.hanzi}】→ ${fCfg.hanzi}·${fCfg.subtitle} [${elem.short}]`,
           textX,
           cy + cardH * 0.25,
-          w - textX - 22
+          w - textX - 20
         );
 
         const atkLv2 = getCharPanelAtk(fCfg.key, 2);
-        const atkLv6 = getCharPanelAtk(fCfg.key, 6);
-        const aps = fCfg.atkInterval > 0 ? `${(1 / fCfg.atkInterval).toFixed(2)}次/s` : '常驻光环';
-        const hitStr = fCfg.trueStrike ? ' · 必中破闪' : '';
-        ctx.font = `bold 11px sans-serif`;
-        ctx.fillStyle = PALETTE.cinnabar;
+        const atkLv9 = formatCompactNum(getCharPanelAtk(fCfg.key, 9));
+        ctx.font = `bold 10.5px sans-serif`;
+        ctx.fillStyle = unlocked ? PALETTE.cinnabar : '#991B1B';
         ctx.fillText(
-          `Lv.2攻 ${atkLv2} → Lv.6攻 ${atkLv6} | 速 ${aps} | 暴 ${Math.round(fCfg.critRate * 100)}%(${fCfg.critMult}×) | 穿甲${Math.round(fCfg.armorPen * 100)}%${hitStr}`,
+          unlocked
+            ? `✓已领悟 | Lv.2攻${atkLv2} → Lv.9鸿蒙攻${atkLv9} | 暴${Math.round(fCfg.critRate * 100)}%`
+            : `🔒 未解锁：${fCfg.unlockRequirementText ?? ''}`,
           textX,
-          cy + cardH * 0.53,
-          w - textX - 22
+          cy + cardH * 0.54,
+          w - textX - 20
         );
 
-        ctx.font = `11px ${SERIF_FONT}`;
+        ctx.font = `10px ${SERIF_FONT}`;
         ctx.fillStyle = PALETTE.inkMuted;
         ctx.fillText(
           fCfg.desc.replace(/^【[^】]+】/, ''),
           textX,
-          cy + cardH * 0.8,
-          w - textX - 22
+          cy + cardH * 0.81,
+          w - textX - 20
         );
+      });
+    } else if (this.codexTab === 'secret') {
+      const cardH = Math.min(82, Math.floor((availH - 6 * 5) / 7));
+      SECRET_UNLOCK_CHARS.forEach((c, idx) => {
+        const unlocked = this.save.data.unlockedChars.includes(c.key);
+        const cy = startY + idx * (cardH + 5);
+        drawRoundedRect(ctx, 14, cy, w - 28, cardH, 8);
+        ctx.fillStyle = unlocked ? '#FFFDF8' : 'rgba(229, 220, 204, 0.85)';
+        ctx.fill();
+        ctx.strokeStyle = unlocked ? PALETTE.jadeGreen : PALETTE.gold;
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+
+        const iconSz = Math.min(48, cardH - 10);
+        const surf = this.tileCache.getTileSurface(c.key, unlocked ? 7 : 2, iconSz);
+        ctx.drawImage(surf, 20, cy + (cardH - iconSz) / 2, iconSz, iconSz);
+
+        const tx = 26 + iconSz;
+        ctx.textAlign = 'left';
+        ctx.font = `bold 12.5px ${SERIF_FONT}`;
+        ctx.fillStyle = PALETTE.inkChar;
+        ctx.fillText(
+          `【${c.hanzi}·${c.subtitle}】${c.roleLabel} (Lv.9攻 ${formatCompactNum(getCharPanelAtk(c.key, 9))})`,
+          tx,
+          cy + cardH * 0.25,
+          w - tx - 20
+        );
+
+        ctx.font = `bold 10.5px ${SERIF_FONT}`;
+        ctx.fillStyle = unlocked ? PALETTE.jadeGreen : PALETTE.cinnabar;
+        ctx.fillText(
+          unlocked
+            ? '✓ 已领悟（可在万宝仙阁自由开关入池）'
+            : `🔒 获取途径：${c.unlockRequirementText ?? ''}`,
+          tx,
+          cy + cardH * 0.53,
+          w - tx - 20
+        );
+
+        ctx.font = `10px ${SERIF_FONT}`;
+        ctx.fillStyle = PALETTE.inkMuted;
+        ctx.fillText(c.desc, tx, cy + cardH * 0.8, w - tx - 20);
       });
     } else if (this.codexTab === 'idiom') {
       const cardH = Math.min(126, Math.floor((availH - 24) / 4));
@@ -2250,13 +2357,13 @@ export class GameAppRenderer {
         ctx.font = `bold 13px ${SERIF_FONT}`;
         ctx.fillStyle = PALETTE.inkChar;
         const atk1 = getCharPanelAtk(c.key, 1);
-        const atk6 = getCharPanelAtk(c.key, 6);
+        const atk9 = formatCompactNum(getCharPanelAtk(c.key, 9));
         const statLine =
           c.key === 'zhen'
             ? '十字4格友军：攻速+35% · 伤害+25% · 暴击+8%'
             : c.key === 'ju'
-              ? 'Lv.1→6每3秒产灵：4 → 10 → 24 → 56 → 130 → 300'
-              : `Lv.1攻 ${atk1} → Lv.6攻 ${atk6} | 暴 ${Math.round(c.critRate * 100)}% | 穿甲 ${Math.round(c.armorPen * 100)}%`;
+              ? 'Lv.1→9每3秒产灵：4 → 10 → … → 300 → 2800'
+              : `Lv.1攻 ${atk1} → Lv.9鸿蒙攻 ${atk9} | 暴 ${Math.round(c.critRate * 100)}% | 穿甲 ${Math.round(c.armorPen * 100)}%`;
 
         ctx.fillText(`【${c.hanzi}】${c.roleLabel}`, tx, cy + cardH * 0.3, w - tx - 18);
         ctx.font = `bold 11px sans-serif`;

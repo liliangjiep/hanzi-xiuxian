@@ -13,7 +13,26 @@ export const FEATURE_FLAGS = {
   /** 模式二（1v1 宗门斗法人机对推）已全面启用 */
   enablePvpMode: true,
   /** 模式三（太荒灵数召唤塔防）已全面启用 */
-  enableTaihuangMode: true
+  enableTaihuangMode: true,
+  /** 微信云开发（CloudBase）自动云存档与跨设备防丢档开关 */
+  enableCloudSync: true
+};
+
+/**
+ * 微信云开发（CloudBase）配置项
+ * - cloudEnvId 留空 '' 时自动连接当前 AppID 默认云开发环境（wx.cloud.DYNAMIC_CURRENT_ENV）；
+ *   若账号下有多个云环境，可填入具体环境 ID（形如 'cloud1-xxxxxxxx'）。
+ * - wechatAppId 留空时保留 minigame/project.config.json 中已配置的 AppID。
+ */
+export const CLOUD_CONFIG = {
+  wechatAppId: '',
+  cloudEnvId: '',
+  collectionName: 'hx_player_saves',
+  cloudFunctionName: 'hxSyncSave',
+  /** 普通操作防抖上云延迟（毫秒），合并连续点击升级/购买 */
+  syncDebounceMs: 2200,
+  /** 非关键节点两次上云最小间隔（毫秒），节省云数据库写配额 */
+  minSyncIntervalMs: 10000
 };
 
 /** 经济与神通防反噬常量（一行即可回退） */

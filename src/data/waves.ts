@@ -105,9 +105,16 @@ const CYCLE_ELEMENTS: ElementType[] = ['wind', 'metal', 'ice', 'fire', 'thunder'
  * - 第 100 关登场终极大 Boss【九幽太古妖皇】（100 关后每 50 关轮回太古大劫）
  */
 export function getWaveDefinition(wave: number): WaveDefinition {
-  const endlessMult = wave > 100 ? Math.pow(1.14, wave - 100) : 1;
-  const speedCapMult = wave > 60 ? Math.min(1.5, 1 + (wave - 60) * 0.008) : 1;
-  const hpBase = Math.round((28 + wave * 15 + Math.pow(wave, 1.78) * 2.6) * endlessMult);
+  // 三段式平滑修仙难度曲线（精准匹配 Lv.1~9 鸿蒙神字 + 18 重境界 + 丹火淬阵，告别 200 关后天文数字锁死！）
+  let stageMult = 1;
+  if (wave > 100 && wave <= 300) {
+    stageMult = Math.pow(1.036, wave - 100);
+  } else if (wave > 300) {
+    stageMult = Math.pow(1.036, 200) * Math.pow(1.011, Math.min(1200, wave - 300));
+  }
+  const speedCapMult = wave > 50 ? Math.min(1.65, 1 + (wave - 50) * 0.006) : 1;
+  const effWave = Math.min(120, wave);
+  const hpBase = Math.round((28 + effWave * 16 + Math.pow(effWave, 1.78) * 2.7) * stageMult);
 
   // ==================== 1. 第 100 关（及 200/300...）终极大 Boss ====================
   if (wave % 100 === 0) {
