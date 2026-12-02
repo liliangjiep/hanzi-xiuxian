@@ -46,7 +46,7 @@ import {
 import { CODEX_BOSS_ROSTER } from '../data/waves';
 import { AdManager } from '../platform/AdManager';
 import { CloudRankPeer, IPlatformAdapter } from '../platform/IPlatformAdapter';
-import { AssetLoader } from './AssetLoader';
+import { AssetLoader, getCharFigurineKey } from './AssetLoader';
 import { EffectSystem } from './EffectSystem';
 import { ExtraModesRenderer } from './ExtraModesRenderer';
 import { PosterRenderer } from './PosterRenderer';
@@ -223,6 +223,14 @@ export class GameAppRenderer {
     if (this.screen === 'battle' && this.effects.screenShakeTimer > 0) {
       const mag = 4.5 * (this.effects.screenShakeTimer / 0.28);
       ctx.translate((Math.random() - 0.5) * mag * 2, (Math.random() - 0.5) * mag * 2);
+    }
+
+    if (
+      this.screen !== 'battle' &&
+      this.screen !== 'pvp_battle' &&
+      this.screen !== 'taihuang_battle'
+    ) {
+      this.sound.setBgmMode('home');
     }
 
     if (this.screen === 'home') {
@@ -1108,18 +1116,114 @@ export class GameAppRenderer {
 
   private renderArenaBattlefield(ctx: CanvasRenderingContext2D, screenW: number): void {
     const { x, y, w, h } = this.arenaRect;
+    const biome = this.session.currentBiome;
     ctx.save();
 
-    ctx.strokeStyle = 'rgba(75, 89, 104, 0.14)';
+    // 1. 30 关大秘境天光水墨滤镜 + 实时天气微粒（竹叶/劲风/火星/飞雪/剑芒/紫电）
+    drawRoundedRect(ctx, x, y, w, h, 10);
+    ctx.fillStyle = biome.skyTint;
+    ctx.fill();
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(x, y, w, h);
+    ctx.clip();
+    ctx.fillStyle = biome.particleColor;
+    ctx.strokeStyle = biome.particleColor;
+    for (let i = 0; i < 12; i++) {
+      const seed = i * 73.17;
+      const px = x + (((seed + this.animTime * (biome.particleKind === 'wind' ? 95 : 26)) % w) + w) % w;
+      const dirY = biome.particleKind === 'ember' ? -34 : 28;
+      const py = y + (((seed * 1.9 + this.animTime * dirY) % h) + h) % h;
+      if (biome.particleKind === 'wind' || biome.particleKind === 'sword_spark') {
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.moveTo(px, py);
+        ctx.lineTo(px + 12, py + (biome.particleKind === 'wind' ? 2 : -5));
+        ctx.stroke();
+      } else {
+        ctx.beginPath();
+        ctx.arc(px, py, biome.particleKind === 'snow' ? 2.3 : 1.9, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    ctx.restore();
+
+    // 左上角秘境地貌与环境法则微缩铭牌（Boss 战自动让位给中央 Boss 血条）
+    if (!this.session.getActiveBoss()) {
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
+      ctx.font = `bold 9.5px ${SERIF_FONT}`;
+      ctx.fillStyle = biome.accentColor;
+      ctx.fillText(`⛰ ${biome.name} · ${biome.lawTitle}`, x + 6, y + 4);
+    }
+
+    // 引导向当前动态丹炉阵位的行军虚线轨迹
+    ctx.strokeStyle = 'rgba(75, 89, 104, 0.15)';
     ctx.lineWidth = 1;
     ctx.setLineDash([5, 6]);
     for (const lane of [0.2, 0.5, 0.8]) {
+      const targetCoreX =
+        this.session.activeCoreXs.length > 1
+          ? lane < 0.5
+            ? this.session.activeCoreXs[0]
+            : this.session.activeCoreXs[1]
+          : this.session.activeCoreXs[0] ?? 0.5;
       ctx.beginPath();
-      ctx.moveTo(x + w * lane, y + 6);
-      ctx.lineTo(x + w * lane, y + h);
+      ctx.moveTo(x + w * lane, y + 8);
+      ctx.lineTo(x + w * targetCoreX, y + h);
       ctx.stroke();
     }
     ctx.setLineDash([]);
+
+    // 2. 绘制可交互战场机关：【赤阳丹火桶】（点击直接引爆清场！）与【天罡困妖拒马桩】
+    for (const prop of this.session.props) {
+      if (prop.exploded) continue;
+      const px = x + prop.x * w;
+      const py = y + prop.y * h;
+      if (prop.kind === 'fire_barrel') {
+        const pulse = 1 + Math.sin(this.animTime * 8) * 0.08;
+        ctx.beginPath();
+        ctx.arc(px, py + 2, 18 * pulse, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(200, 62, 55, 0.16)';
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(200, 62, 55, 0.55)';
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+
+        const bImg = this.assets.get('prop_fire_barrel');
+        if (bImg && bImg.width) {
+          ctx.drawImage(bImg, px - 17 * pulse, py - 18 * pulse, 34 * pulse, 34 * pulse);
+        } else {
+          ctx.fillStyle = '#C83E37';
+          ctx.beginPath();
+          ctx.arc(px, py, 13, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.font = `bold 8.5px ${SERIF_FONT}`;
+        ctx.fillStyle = '#991B1B';
+        ctx.fillText('💥点爆', px, py + 20);
+        this.registerButton(`detonate_${prop.id}`, px - 24, py - 24, 48, 48, () => {
+          this.session.detonateFireBarrel(prop.id);
+          this.platform.vibrateShort('medium');
+        });
+      } else {
+        const barImg = this.assets.get('prop_barricade');
+        if (barImg && barImg.width) {
+          ctx.save();
+          if (prop.hitFlash > 0) ctx.globalAlpha = 0.65;
+          ctx.drawImage(barImg, px - 19, py - 16, 38, 34);
+          ctx.restore();
+        }
+        const pct = Math.max(0, prop.hp / prop.maxHp);
+        ctx.fillStyle = 'rgba(31,27,24,0.45)';
+        ctx.fillRect(px - 15, py - 19, 30, 3);
+        ctx.fillStyle = '#D97706';
+        ctx.fillRect(px - 15, py - 19, 30 * pct, 3);
+      }
+    }
 
     if (this.session.wallBarrierTimer > 0) {
       const wy = y + h * 0.85;
@@ -1136,29 +1240,93 @@ export class GameAppRenderer {
       ctx.fillText(`铜墙铁壁 · ${this.session.wallBarrierTimer.toFixed(1)}s`, x + w / 2, wy - 8);
     }
 
-    // 先绘制飞剑灵弹与普通小怪，最后在前景层绘制 Boss 立绘，确保 Boss 永远清晰不被小怪或弹点遮盖！
+    // 3. 升级版五灵神兵弹道（月牙剑罡三段拖尾、流火陨星尾焰、旋转冰魄枪、旋风双刃）
     for (const p of this.session.projectiles) {
       const px = x + p.x * w;
       const py = y + p.y * h;
       const angle = Math.atan2(p.vy, p.vx);
 
       ctx.save();
-      ctx.globalAlpha = 0.78;
       ctx.translate(px, py);
       ctx.rotate(angle);
 
       if (p.style === 'sword' || p.style === 'zhu_sword' || p.style === 'yu_blade') {
-        const len = p.style === 'zhu_sword' ? 18 : 13;
+        const isBig = p.style === 'zhu_sword';
+        // 剑影拖尾
+        ctx.globalAlpha = 0.35;
         ctx.strokeStyle = p.color;
-        ctx.lineWidth = p.style === 'zhu_sword' ? 2.6 : 2.0;
+        ctx.lineWidth = isBig ? 5 : 3.5;
         ctx.beginPath();
-        ctx.moveTo(-len, 0);
-        ctx.lineTo(len * 0.5, 0);
+        ctx.moveTo(-26, 0);
+        ctx.lineTo(4, 0);
+        ctx.stroke();
+
+        // 凌厉剑芯与月牙剑锋
+        ctx.globalAlpha = 0.94;
+        ctx.strokeStyle = isBig ? '#EDE9FE' : '#FFFBEB';
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.moveTo(-14, 0);
+        ctx.lineTo(9, 0);
+        ctx.stroke();
+
+        ctx.strokeStyle = p.color;
+        ctx.lineWidth = 2.2;
+        ctx.beginPath();
+        ctx.arc(3, 0, isBig ? 8.5 : 6.5, -0.85, 0.85);
+        ctx.stroke();
+      } else if (p.style === 'fire' || p.style === 'fen_wave') {
+        const r = p.style === 'fen_wave' ? 7 : 5;
+        ctx.globalAlpha = 0.42;
+        ctx.fillStyle = '#F59E0B';
+        ctx.beginPath();
+        ctx.moveTo(-r * 3.2, 0);
+        ctx.lineTo(0, -r * 0.9);
+        ctx.lineTo(0, r * 0.9);
+        ctx.closePath();
+        ctx.fill();
+
+        ctx.globalAlpha = 0.95;
+        ctx.fillStyle = p.color;
+        ctx.beginPath();
+        ctx.arc(0, 0, r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#FEF3C7';
+        ctx.beginPath();
+        ctx.arc(1, 0, r * 0.48, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (p.style === 'ice') {
+        ctx.globalAlpha = 0.38;
+        ctx.strokeStyle = '#93C5FD';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(-18, 0);
+        ctx.lineTo(2, 0);
+        ctx.stroke();
+
+        ctx.globalAlpha = 0.95;
+        ctx.fillStyle = '#2563EB';
+        ctx.beginPath();
+        ctx.moveTo(8, 0);
+        ctx.lineTo(-2, -4.2);
+        ctx.lineTo(-7, 0);
+        ctx.lineTo(-2, 4.2);
+        ctx.closePath();
+        ctx.fill();
+      } else if (p.style === 'wind') {
+        ctx.rotate(this.animTime * 14);
+        ctx.strokeStyle = p.color;
+        ctx.lineWidth = 2.3;
+        ctx.beginPath();
+        ctx.arc(0, 0, 6.5, -0.4, 1.8);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(0, 0, 6.5, Math.PI - 0.4, Math.PI + 1.8);
         ctx.stroke();
       } else {
         ctx.fillStyle = p.color;
         ctx.beginPath();
-        ctx.arc(0, 0, p.style === 'fen_wave' ? 5.5 : 3.8, 0, Math.PI * 2);
+        ctx.arc(0, 0, 4.6, 0, Math.PI * 2);
         ctx.fill();
       }
       ctx.restore();
@@ -1173,7 +1341,7 @@ export class GameAppRenderer {
 
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    for (const e of orderedEnemies) {
+    orderedEnemies.forEach((e, idx) => {
       const ex = x + e.x * w;
       const ey = y + e.y * h;
       const r = e.radius;
@@ -1242,26 +1410,52 @@ export class GameAppRenderer {
           ctx.fillText('⚠️蓄力·点冰/时打断', ex, ey - r * 1.72);
         }
       } else {
-        ctx.beginPath();
-        ctx.arc(ex, ey, r, 0, Math.PI * 2);
-        ctx.fillStyle =
-          e.hitFlashTimer > 0 ? '#FFFFFF' : e.trait === 'armored' ? '#36414D' : '#262320';
-        ctx.fill();
+        const mobImg = e.mobSpriteKey ? this.assets.get(e.mobSpriteKey) : undefined;
+        if (mobImg && mobImg.width) {
+          // v5.0 6 类水墨国风妖兽立绘 + 行军正弦颠簸步态 + 自动转向 + 受击挤压白闪！
+          const bob = e.freezeTimer > 0 ? 0 : Math.sin(this.animTime * 11 + idx * 1.7) * 2.2;
+          const drawSz = r * 2.38;
+          const flipX = (e.vxDir ?? 0) > 0.002 ? -1 : 1;
+          const squashX = e.hitFlashTimer > 0 ? 1.15 : 1.0;
+          const squashY = e.hitFlashTimer > 0 ? 0.86 : 1.0;
 
-        ctx.lineWidth = 1.6;
-        ctx.strokeStyle = elemMeta.color;
-        ctx.stroke();
+          // 脚底水墨投影与属性光圈
+          ctx.beginPath();
+          ctx.ellipse(ex, ey + r * 0.72, r * 0.85, r * 0.36, 0, 0, Math.PI * 2);
+          ctx.fillStyle = 'rgba(31, 27, 24, 0.22)';
+          ctx.fill();
+          ctx.strokeStyle = elemMeta.color;
+          ctx.lineWidth = 1.3;
+          ctx.stroke();
 
-        ctx.font = `${Math.round(r * 1.12)}px ${BRUSH_FONT}`;
-        ctx.fillStyle = e.hitFlashTimer > 0 ? PALETTE.inkChar : '#F5EFE4';
-        ctx.fillText(e.hanzi, ex, ey + 1);
+          ctx.save();
+          ctx.translate(ex, ey + bob);
+          ctx.scale(flipX * squashX, squashY);
+          if (e.hitFlashTimer > 0) ctx.globalAlpha = 0.72;
+          ctx.drawImage(mobImg, -drawSz / 2, -drawSz / 2, drawSz, drawSz);
+          ctx.restore();
+        } else {
+          ctx.beginPath();
+          ctx.arc(ex, ey, r, 0, Math.PI * 2);
+          ctx.fillStyle =
+            e.hitFlashTimer > 0 ? '#FFFFFF' : e.trait === 'armored' ? '#36414D' : '#262320';
+          ctx.fill();
+
+          ctx.lineWidth = 1.6;
+          ctx.strokeStyle = elemMeta.color;
+          ctx.stroke();
+
+          ctx.font = `${Math.round(r * 1.12)}px ${BRUSH_FONT}`;
+          ctx.fillStyle = e.hitFlashTimer > 0 ? PALETTE.inkChar : '#F5EFE4';
+          ctx.fillText(e.hanzi, ex, ey + 1);
+        }
       }
 
       const hpRatio = Math.max(0, Math.min(1, e.hp / e.maxHp));
       const bw = r * 2.1;
       const bh = e.trait === 'boss' ? 5.5 : 3.5;
       const bx = ex - bw / 2;
-      const by = ey - r - (e.trait === 'boss' ? 14 : 8);
+      const by = ey - r - (e.trait === 'boss' ? 14 : 9);
       ctx.fillStyle = 'rgba(31, 27, 24, 0.38)';
       ctx.fillRect(bx, by, bw, bh);
       ctx.fillStyle = e.trait === 'boss' ? PALETTE.cinnabar : elemMeta.color;
@@ -1272,11 +1466,37 @@ export class GameAppRenderer {
         ctx.fillStyle = elemMeta.color;
         ctx.fillText(elemMeta.short, ex + r + 5, by + 2);
       }
-    }
+    });
 
     const activeBoss = this.session.getActiveBoss();
     if (activeBoss) {
       this.renderActiveBossHud(ctx, screenW, y + 2, activeBoss);
+    }
+
+    // 10/30 关换图与丹炉移位水墨卷轴提示（3 秒渐隐，不阻断战斗）
+    if (this.session.stageShiftBannerTimer > 0) {
+      const alpha = Math.min(0.95, this.session.stageShiftBannerTimer * 0.8);
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      const sw = Math.min(w - 12, 346);
+      const sh = 42;
+      const sx = x + (w - sw) / 2;
+      const sy = y + (activeBoss ? 52 : 18);
+      drawRoundedRect(ctx, sx, sy, sw, sh, 9);
+      ctx.fillStyle = 'rgba(31, 27, 24, 0.88)';
+      ctx.fill();
+      ctx.strokeStyle = PALETTE.goldBright;
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.font = `bold 11.5px ${SERIF_FONT}`;
+      ctx.fillStyle = '#FDE68A';
+      ctx.fillText(this.session.stageShiftBannerTitle, sx + sw / 2, sy + 14, sw - 16);
+      ctx.font = `9.5px ${SERIF_FONT}`;
+      ctx.fillStyle = '#FAF6EE';
+      ctx.fillText(this.session.stageShiftBannerSub, sx + sw / 2, sy + 30, sw - 16);
+      ctx.restore();
     }
 
     ctx.restore();
@@ -1650,37 +1870,87 @@ export class GameAppRenderer {
 
     const qiRatio = this.session.furnace.qi / 100;
     const ready = qiRatio >= 1;
-
-    ctx.beginPath();
-    ctx.arc(cx, cy, r + 3, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * qiRatio);
-    ctx.strokeStyle = ready ? PALETTE.cinnabar : PALETTE.gold;
-    ctx.lineWidth = ready ? 3.5 : 2.8;
-    ctx.stroke();
-
     const fImg = this.assets.get('furnace_jade');
-    if (ready) {
-      const pulse = 1 + Math.sin(this.animTime * 7) * 0.06;
-      ctx.save();
-      ctx.translate(cx, cy);
-      ctx.scale(pulse, pulse);
-      if (fImg) ctx.drawImage(fImg, -r, -r, r * 2, r * 2);
-      ctx.restore();
+    const guardCell = this.session.getBestGuardianCell();
 
+    // v5.0 动态渲染 1 尊或双生 2 尊护宗丹炉（随每 10 关左崖/右桥/双生炉/云辇巡行实时平移！）
+    const coreXs = this.session.activeCoreXs.length > 0 ? this.session.activeCoreXs : [0.5];
+    coreXs.forEach((normX, idx) => {
+      // 限制在左右按钮之间安全走廊 (hpBarX+tpW+r+8 .. talX-r-8) 内优雅移动，既清晰偏左/偏右又绝不压按钮！
+      const minSafeX = hpBarX + tpW + r + 8;
+      const maxSafeX = w - 134 - r;
+      const drawCx =
+        minSafeX < maxSafeX
+          ? minSafeX + Math.max(0, Math.min(1, (normX - 0.18) / 0.64)) * (maxSafeX - minSafeX)
+          : cx;
+      const drawR = coreXs.length > 1 ? Math.round(r * 0.84) : r;
+
+      // 丹炉残血赤红警示波纹
+      if (hpPct < 0.35) {
+        ctx.beginPath();
+        ctx.arc(drawCx, cy, drawR + 6 + Math.sin(this.animTime * 10) * 2, 0, Math.PI * 2);
+        ctx.strokeStyle = 'rgba(220, 38, 38, 0.72)';
+        ctx.lineWidth = 2.2;
+        ctx.stroke();
+      }
+
+      ctx.beginPath();
+      ctx.arc(drawCx, cy, drawR + 3, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * qiRatio);
+      ctx.strokeStyle = ready ? PALETTE.cinnabar : PALETTE.gold;
+      ctx.lineWidth = ready ? 3.2 : 2.4;
+      ctx.stroke();
+
+      if (ready) {
+        const pulse = 1 + Math.sin(this.animTime * 7) * 0.06;
+        ctx.save();
+        ctx.translate(drawCx, cy);
+        ctx.scale(pulse, pulse);
+        if (fImg) ctx.drawImage(fImg, -drawR, -drawR, drawR * 2, drawR * 2);
+        ctx.restore();
+      } else if (fImg) {
+        ctx.drawImage(fImg, drawCx - drawR, cy - drawR, drawR * 2, drawR * 2);
+      }
+
+      // 炉前【本命护法灵将】实体投影（对标赵云贴身护阿斗！）
+      if (idx === 0 && guardCell?.tile) {
+        const figKey = getCharFigurineKey(guardCell.tile.charKey);
+        const figImg = this.assets.get(figKey);
+        const gx = drawCx;
+        const gy = cy - drawR - 7;
+        if (figImg && figImg.width) {
+          const lunge = this.session.guardianSlashAnim > 0 ? -5 : Math.sin(this.animTime * 5) * 1.5;
+          ctx.drawImage(figImg, gx - 13, gy - 16 + lunge, 26, 26);
+        }
+        if (this.session.guardianSlashAnim > 0) {
+          ctx.strokeStyle = '#F59E0B';
+          ctx.lineWidth = 3.5;
+          ctx.beginPath();
+          ctx.arc(gx, gy, 28, Math.PI * 1.1, Math.PI * 1.9);
+          ctx.stroke();
+        }
+      }
+
+      this.registerButton(
+        `btn_furnace_nova_${idx}`,
+        drawCx - drawR - 8,
+        cy - drawR - 8,
+        (drawR + 8) * 2,
+        (drawR + 8) * 2,
+        () => {
+          if (this.session.castFurnaceNova()) {
+            this.platform.vibrateShort('medium');
+          } else {
+            this.showToast(`丹炉灵气充能中 (${Math.floor(this.session.furnace.qi)}%)，合成或融字可聚气`);
+          }
+        }
+      );
+    });
+    if (ready) {
       ctx.textAlign = 'center';
-      ctx.font = `bold 10px ${SERIF_FONT}`;
+      ctx.font = `bold 9.5px ${SERIF_FONT}`;
       ctx.fillStyle = PALETTE.cinnabar;
       ctx.fillText('点炉震天!', cx, cy + r + 8);
-    } else if (fImg) {
-      ctx.drawImage(fImg, cx - r, cy - r, r * 2, r * 2);
     }
-
-    this.registerButton('btn_furnace_nova', cx - r - 8, cy - r - 8, (r + 8) * 2, (r + 8) * 2, () => {
-      if (this.session.castFurnaceNova()) {
-        this.platform.vibrateShort('medium');
-      } else {
-        this.showToast(`丹炉灵气充能中 (${Math.floor(this.session.furnace.qi)}%)，合成或融字可聚气`);
-      }
-    });
 
     const canUndo = this.session.board.canUndoAutoMerge();
     const autoBtnW = 64;
@@ -1814,20 +2084,25 @@ export class GameAppRenderer {
       }
 
       const isInspected = this.session.inspectedCell === cell && cell.tile !== null;
+      const isVanguardCol = this.session.currentFormation.vanguardCols.includes(cell.col);
       ctx.fillStyle = cell.veinBuff
         ? 'rgba(254, 243, 199, 0.94)'
         : cell.isFrontRow
           ? 'rgba(232, 214, 198, 0.92)'
-          : PALETTE.boardSlotBg;
+          : isVanguardCol
+            ? 'rgba(253, 248, 235, 0.94)'
+            : PALETTE.boardSlotBg;
       ctx.fill();
       ctx.strokeStyle = isInspected
         ? PALETTE.goldBright
         : cell.veinBuff
           ? '#D97706'
-          : cell.isFrontRow
-            ? 'rgba(200, 62, 55, 0.28)'
-            : PALETTE.boardLine;
-      ctx.lineWidth = isInspected || cell.veinBuff ? 2.2 : 1.1;
+          : isVanguardCol
+            ? 'rgba(217, 119, 6, 0.52)'
+            : cell.isFrontRow
+              ? 'rgba(200, 62, 55, 0.28)'
+              : PALETTE.boardLine;
+      ctx.lineWidth = isInspected || cell.veinBuff ? 2.2 : isVanguardCol ? 1.45 : 1.1;
       ctx.stroke();
 
       if (cell.veinBuff && !cell.tile) {
@@ -1844,8 +2119,14 @@ export class GameAppRenderer {
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.font = `10px ${SERIF_FONT}`;
-        ctx.fillStyle = 'rgba(200, 62, 55, 0.32)';
-        ctx.fillText('前排', cx + cw / 2, cy + ch / 2);
+        ctx.fillStyle = 'rgba(200, 62, 55, 0.36)';
+        ctx.fillText(isVanguardCol ? '前排·近卫' : '前排', cx + cw / 2, cy + ch / 2);
+      } else if (isVanguardCol && !cell.tile) {
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.font = `9.5px ${SERIF_FONT}`;
+        ctx.fillStyle = 'rgba(180, 83, 9, 0.36)';
+        ctx.fillText('⚔近卫', cx + cw / 2, cy + ch / 2);
       }
 
       if (this.draggingCell?.tile && cell.tile && cell !== this.draggingCell) {
@@ -1876,13 +2157,28 @@ export class GameAppRenderer {
         if (isDraggingSelf) ctx.globalAlpha = 0.32;
 
         let scale = 1;
+        let offX = 0;
+        let offY = 0;
         if (cell.tile.mergeAnimTimer > 0) {
           const p = cell.tile.mergeAnimTimer / 0.36;
           scale = 1 + Math.sin(p * Math.PI) * 0.18;
+        } else if ((cell.tile.recoilTimer ?? 0) > 0) {
+          // v5.0 对标《赵云与阿斗》汉字动态出招：玉字开火瞬间朝目标方向蓄力弹射前冲！
+          const rp = Math.sin(((cell.tile.recoilTimer ?? 0) / 0.16) * Math.PI);
+          const ang = cell.tile.recoilAngle ?? -Math.PI / 2;
+          offX = Math.cos(ang) * rp * 5.2;
+          offY = Math.sin(ang) * rp * 5.2;
+          scale = 1 + rp * 0.06;
         }
         const drawSz = cw * scale;
         const surf = this.tileCache.getTileSurface(cell.tile.charKey, cell.tile.tier, cw);
-        ctx.drawImage(surf, cx + (cw - drawSz) / 2, cy + (ch - drawSz) / 2, drawSz, drawSz);
+        ctx.drawImage(
+          surf,
+          cx + (cw - drawSz) / 2 + offX,
+          cy + (ch - drawSz) / 2 + offY,
+          drawSz,
+          drawSz
+        );
 
         // 若被【紫微堕仙剑帝】剑气封印，绘制赤金剑锁遮罩提示
         if ((cell.tile.sealedTimer ?? 0) > 0) {

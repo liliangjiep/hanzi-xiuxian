@@ -12,6 +12,7 @@ import {
   PvpArenaId,
   RivalSectProfile
 } from '../data/pvpArenas';
+import { getPvpFormation, PvpFormationConfig } from '../data/stageMaps';
 import {
   getSpellCooldownSec,
   getSpellLevelMult,
@@ -112,6 +113,7 @@ export class PvpDuelSession {
   public stage = 1;
   public rivalProfile!: RivalSectProfile;
   public arenaConfig!: PvpArenaConfig;
+  public currentFormation: PvpFormationConfig = getPvpFormation(1);
   public difficultyConfig!: PvpDifficultyConfig;
   public avatarPower!: AvatarPowerConfig;
   public isBossStage = false;
@@ -207,7 +209,9 @@ export class PvpDuelSession {
     this.rng = new SeededRng((Date.now() ^ (this.stage * 2654435761)) >>> 0);
 
     this.rivalProfile = getRivalSectProfile(this.stage);
+    this.currentFormation = getPvpFormation(this.stage);
     this.arenaConfig = getPvpArenaConfig(this.save.data.selectedArenaId);
+    this.sound.setBgmMode('battle_boss');
     if (this.save.data.realmIndex < this.arenaConfig.unlockRealmIndex) {
       this.arenaConfig = getPvpArenaConfig('qingyun');
     }
@@ -1705,7 +1709,9 @@ export class PvpDuelSession {
           (tw.y - f.y) * dir >= -0.05
       );
       const distToTower = enemyTower ? Math.abs(enemyTower.y - f.y) : Infinity;
-      const distToFurnace = Math.abs(enemyFurnaceY - f.y);
+      const targetHallX =
+        f.faction === 'player' ? this.currentFormation.enemyHallX : this.currentFormation.playerHallX;
+      const distToFurnace = Math.hypot(targetHallX - f.x, enemyFurnaceY - f.y);
 
       // 计算古战场与道祖帝域攻速加成
       let hasteMult = 1.0;
@@ -1819,13 +1825,14 @@ export class PvpDuelSession {
             }
           }
         }
-      } else if (distToFurnace <= f.range) {
+      } else if (distToFurnace <= Math.max(0.11, f.range)) {
         // 攻打敌宗镇派紫金大殿！
         f.atkCd -= dt * hasteMult;
         if (f.atkCd <= 0) {
           f.atkCd = f.atkInterval;
           f.castAnimTimer = 0.22;
-          this.emitAttackVisual(f, 0.5, enemyFurnaceY);
+          this.sound.playCombatSfx('furnace_hit');
+          this.emitAttackVisual(f, targetHallX, enemyFurnaceY);
           const furnaceDmg = Math.max(4, Math.round(f.atk * 0.36 * suddenDeathMult));
           if (f.faction === 'player') {
             this.enemyFurnace.takeDamage(furnaceDmg);
@@ -1842,12 +1849,18 @@ export class PvpDuelSession {
           }
         }
       } else {
-        // 稳步向前推进战线
+        // 稳步向前推进战线（接近敌殿底线区域时自动向敌殿方位斜切包抄！）
         const moveSpd =
           f.speed *
           (f.slowTimer > 0 ? 0.6 : 1.0) *
           (f.faction === 'player' && this.hasteBuffTimer > 0 ? 1.35 : 1.0);
         f.y = Math.max(0.1, Math.min(0.9, f.y + dir * moveSpd * dt));
+        if (Math.abs(enemyFurnaceY - f.y) < 0.26) {
+          const dx = targetHallX - f.x;
+          if (Math.abs(dx) > 0.01) {
+            f.x += Math.sign(dx) * Math.min(Math.abs(dx), moveSpd * 1.15 * dt);
+          }
+        }
       }
     }
 
@@ -1919,6 +1932,7 @@ export class PvpDuelSession {
 
   private emitAttackVisual(f: DuelFighter, tx: number, ty: number): void {
     if (f.isMelee) {
+      if (f.faction === 'player') this.sound.playCombatSfx('melee_clash');
       this.shots.push({
         style: 'cleave',
         x: f.x,
@@ -1929,6 +1943,12 @@ export class PvpDuelSession {
         color: f.tintColor
       });
       return;
+    }
+    if (f.faction === 'player') {
+      if (f.element === 'thunder') this.sound.playCombatSfx('thunder');
+      else if (f.element === 'fire') this.sound.playCombatSfx('fire');
+      else if (f.element === 'ice') this.sound.playCombatSfx('ice');
+      else this.sound.playCombatSfx('sword');
     }
     const style: DuelShot['style'] =
       f.element === 'thunder'
@@ -2012,6 +2032,8 @@ export class PvpDuelSession {
   private finishMatch(won: boolean): void {
     this.ended = true;
     this.victory = won;
+    this.sound.setBgmMode('home');
+    if (won) this.sound.playCombatSfx('victory');
     const diffCfg = this.difficultyConfig ?? this.save.getPvpDifficultyConfig();
     const totalMult = this.arenaConfig.cultivationMult * diffCfg.cultivationMult;
     const prevStage = this.save.data.pvpStage;

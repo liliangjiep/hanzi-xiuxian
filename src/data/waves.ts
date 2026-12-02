@@ -146,8 +146,10 @@ export function getWaveDefinition(wave: number): WaveDefinition {
 
   const speedCapMult = wave > 50 ? Math.min(1.65, 1 + (wave - 50) * 0.006) : 1;
   const effWave = Math.min(120, wave);
+  // v5.0 抬升前 15 关基础血量底盘（第 1 关小怪由过脆的 47HP 提升至 ~74HP，配合小队集群出怪与紧凑灵石，第 1 关即有真实护炉压迫感！）
+  const earlyFirmBoost = wave <= 15 ? 26 - wave * 1.2 : 0;
   const hpBase = Math.round(
-    (28 + effWave * 16 + Math.pow(effWave, 1.78) * 2.7) * stageMult * v42Mult
+    (28 + earlyFirmBoost + effWave * 16 + Math.pow(effWave, 1.78) * 2.7) * stageMult * v42Mult
   );
   const bountyScale = 1 + Math.floor(wave / 40) * 0.35;
 
@@ -497,27 +499,155 @@ export function getWaveDefinition(wave: number): WaveDefinition {
     };
   }
 
-  // ==================== 4. 常规关卡（带明确五灵属性与闪避/护甲词条） ====================
+  // ==================== 3.5 每逢 5/15/25... 关：五关先锋统领潮（破除前几关流失，提前制造小高潮与秘宝掉落！） ====================
+  if (wave % 10 === 5) {
+    const waveElem = CYCLE_ELEMENTS[(wave - 1) % CYCLE_ELEMENTS.length];
+    const swarmCnt = Math.min(36, 16 + Math.floor(wave * 0.55));
+    return {
+      wave,
+      title: `第 ${wave} 关 · 先锋统领【裂甲铁背狼骑】`,
+      waveElementHint: `统领压阵【${ELEMENT_META[waveElem].short}】· 击破必赐镇妖秘宝！(${getWeaknessHint(waveElem)})`,
+      isBossWave: false,
+      bossRank: 'none',
+      spawnInterval: 0.54,
+      groups: [
+        {
+          name: '急先锋狼卒',
+          hanzi: '狼',
+          element: waveElem,
+          trait: 'fast',
+          bossRank: 'none',
+          count: Math.ceil(swarmCnt * 0.6),
+          baseHp: Math.round(hpBase * 0.88),
+          speed: 0.088 * speedCapMult,
+          armor: Math.min(55, 8 + Math.floor(wave * 0.14)),
+          dodgeRate: 0.08,
+          regenPerSec: 0,
+          bounty: Math.round(6 * bountyScale),
+          radius: 15
+        },
+        {
+          name: '玄甲护卫',
+          hanzi: '卫',
+          element: 'metal',
+          trait: 'armored',
+          bossRank: 'none',
+          count: Math.floor(swarmCnt * 0.4),
+          baseHp: Math.round(hpBase * 1.25),
+          speed: 0.064 * speedCapMult,
+          armor: Math.min(78, 22 + Math.floor(wave * 0.16)),
+          dodgeRate: 0,
+          regenPerSec: 0,
+          bounty: Math.round(7 * bountyScale),
+          radius: 17
+        },
+        {
+          name: '裂甲铁背统领',
+          hanzi: '统',
+          element: waveElem,
+          trait: 'armored',
+          bossRank: 'none',
+          abilityTag: '五关先锋统领 · 击破赐秘宝',
+          count: wave >= 35 ? 2 : 1,
+          baseHp: Math.round(hpBase * 4.6),
+          speed: 0.052 * speedCapMult,
+          armor: Math.min(82, 26 + Math.floor(wave * 0.18)),
+          dodgeRate: 0.06,
+          regenPerSec: 0,
+          bounty: Math.round(38 * bountyScale),
+          radius: 23
+        }
+      ]
+    };
+  }
+
+  // ==================== 4. 常规关卡（v5.0 浩荡集群妖潮，告别零星几个怪无割草爽感！） ====================
   const waveElem = CYCLE_ELEMENTS[(wave - 1) % CYCLE_ELEMENTS.length];
   const groups: WaveEnemyEntry[] = [];
-  const totalCount = Math.min(26, 6 + Math.floor(wave * 0.45));
+  const totalCount = Math.min(52, 16 + Math.floor(wave * 0.72));
 
-  if (wave <= 5) {
-    groups.push({
-      name: '山野小妖',
-      hanzi: '妖',
-      element: waveElem,
-      trait: 'normal',
-      bossRank: 'none',
-      count: totalCount,
-      baseHp: hpBase,
-      speed: 0.068,
-      armor: 0,
-      dodgeRate: 0,
-      regenPerSec: 0,
-      bounty: 6,
-      radius: 16
-    });
+  if (wave === 1) {
+    // 第 1 关三段式压迫感：前锋狼群(7) + 双翼疾蝠(8) + 巡山铁背狼头目(1+2护卫) = 18只！
+    groups.push(
+      {
+        name: '巡山狼妖',
+        hanzi: '狼',
+        element: 'wind',
+        trait: 'normal',
+        bossRank: 'none',
+        count: 7,
+        baseHp: hpBase,
+        speed: 0.068,
+        armor: 0,
+        dodgeRate: 0,
+        regenPerSec: 0,
+        bounty: 5,
+        radius: 16
+      },
+      {
+        name: '紫翼风蝠',
+        hanzi: '蝠',
+        element: 'wind',
+        trait: 'fast',
+        bossRank: 'none',
+        count: 8,
+        baseHp: Math.round(hpBase * 0.82),
+        speed: 0.088,
+        armor: 0,
+        dodgeRate: 0.05,
+        regenPerSec: 0,
+        bounty: 5,
+        radius: 15
+      },
+      {
+        name: '铁背狼头目',
+        hanzi: '头',
+        element: 'wind',
+        trait: 'armored',
+        bossRank: 'none',
+        count: 2,
+        baseHp: Math.round(hpBase * 2.8),
+        speed: 0.055,
+        armor: 12,
+        dodgeRate: 0,
+        regenPerSec: 0,
+        bounty: 14,
+        radius: 21
+      }
+    );
+  } else if (wave <= 4) {
+    groups.push(
+      {
+        name: '巡山狼群',
+        hanzi: '狼',
+        element: waveElem,
+        trait: 'normal',
+        bossRank: 'none',
+        count: Math.ceil(totalCount * 0.55),
+        baseHp: hpBase,
+        speed: 0.072,
+        armor: wave * 4,
+        dodgeRate: 0,
+        regenPerSec: 0,
+        bounty: 5,
+        radius: 16
+      },
+      {
+        name: wave === 2 ? '玄甲尸卒' : '幻影风蝠',
+        hanzi: wave === 2 ? '甲' : '蝠',
+        element: wave === 2 ? 'metal' : 'wind',
+        trait: wave === 2 ? 'armored' : 'fast',
+        bossRank: 'none',
+        count: Math.floor(totalCount * 0.45),
+        baseHp: Math.round(hpBase * (wave === 2 ? 1.25 : 0.85)),
+        speed: wave === 2 ? 0.058 : 0.096,
+        armor: wave === 2 ? 18 : 4,
+        dodgeRate: wave === 2 ? 0 : 0.1,
+        regenPerSec: 0,
+        bounty: 6,
+        radius: wave === 2 ? 18 : 15
+      }
+    );
   } else if (wave % 3 === 1) {
     groups.push(
       {
@@ -633,7 +763,7 @@ export function getWaveDefinition(wave: number): WaveDefinition {
         : `本关主属【${ELEMENT_META[waveElem].short}】· ${getWeaknessHint(waveElem)}`,
     isBossWave: false,
     bossRank: 'none',
-    spawnInterval: Math.max(0.36, 1.04 - Math.min(60, wave) * 0.009),
+    spawnInterval: Math.max(0.24, 0.68 - Math.min(60, wave) * 0.006),
     groups
   };
 }

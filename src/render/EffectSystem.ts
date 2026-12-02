@@ -38,14 +38,24 @@ interface IdiomBannerAnim {
   maxLife: number;
 }
 
+interface UltStreak {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  color: string;
+  life: number;
+  maxLife: number;
+}
+
 /**
- * 水墨粒子、天雷折线、侧翼防遮挡伤害飘字与四字神通演出系统
- * 专项视觉优化：战斗伤害数字自动分流至目标【左右两侧翼/上方空域】抛物线散开并自动错行，绝不遮挡中央 Boss 立绘！
+ * 水墨粒子、双层紫白闪电链、全屏神通飞剑洗地与侧翼防遮挡伤害飘字系统
  */
 export class EffectSystem {
   private labels: FloatingLabel[] = [];
   private rings: InkRing[] = [];
   private arcs: LightningArc[] = [];
+  private ultStreaks: UltStreak[] = [];
   private banner: IdiomBannerAnim | null = null;
   private flankSide: 1 | -1 = 1;
   public screenShakeTimer = 0;
@@ -55,6 +65,7 @@ export class EffectSystem {
     this.labels.length = 0;
     this.rings.length = 0;
     this.arcs.length = 0;
+    this.ultStreaks.length = 0;
     this.banner = null;
     this.screenShakeTimer = 0;
   }
@@ -218,13 +229,28 @@ export class EffectSystem {
           });
         }
       } else if (ev.kind === 'idiom_cast' && ev.idiomName) {
+        const col = ev.color ?? PALETTE.cinnabar;
         this.banner = {
           name: ev.idiomName,
-          color: ev.color ?? PALETTE.cinnabar,
-          life: 1.2,
-          maxLife: 1.2
+          color: col,
+          life: 1.25,
+          maxLife: 1.25
         };
-        this.screenShakeTimer = 0.22;
+        this.screenShakeTimer = 0.24;
+        // v5.0 对标《赵云与阿斗》全屏神兵洗地演出：天际降下 12 道凌厉剑虹横扫战场！
+        for (let k = 0; k < 12; k++) {
+          const sx = arenaRect.x + (k / 11) * arenaRect.w * 0.92;
+          const sy = arenaRect.y - 10 - (k % 3) * 28;
+          this.ultStreaks.push({
+            x: sx,
+            y: sy,
+            vx: 95,
+            vy: 360 + (k % 4) * 45,
+            color: col,
+            life: 0.55 + (k % 3) * 0.08,
+            maxLife: 0.62
+          });
+        }
       }
     }
   }
@@ -254,6 +280,14 @@ export class EffectSystem {
       if (a.life <= 0) this.arcs.splice(i, 1);
     }
 
+    for (let i = this.ultStreaks.length - 1; i >= 0; i--) {
+      const s = this.ultStreaks[i];
+      s.x += s.vx * dt;
+      s.y += s.vy * dt;
+      s.life -= dt;
+      if (s.life <= 0) this.ultStreaks.splice(i, 1);
+    }
+
     if (this.banner) {
       this.banner.life -= dt;
       if (this.banner.life <= 0) this.banner = null;
@@ -263,35 +297,76 @@ export class EffectSystem {
   render(ctx: CanvasRenderingContext2D, screenW: number, screenH: number): void {
     ctx.save();
 
-    // 1. 轻柔半透明水墨涟漪（大幅降低线宽与不透明度，绝不遮盖 Boss 细节）
+    // 1. 双层爆裂冲击波与十字火花星芒
     for (const r of this.rings) {
       const p = 1 - r.life / r.maxLife;
-      const radius = r.maxRadius * (0.3 + 0.7 * p);
-      ctx.globalAlpha = Math.max(0, (1 - p) * 0.28);
+      const radius = r.maxRadius * (0.28 + 0.72 * p);
+      ctx.globalAlpha = Math.max(0, (1 - p) * 0.48);
       ctx.strokeStyle = r.color;
-      ctx.lineWidth = Math.max(1, 2.2 * (1 - p));
+      ctx.lineWidth = Math.max(1.2, 3.2 * (1 - p));
       ctx.beginPath();
       ctx.arc(r.x, r.y, radius, 0, Math.PI * 2);
       ctx.stroke();
+
+      if (p < 0.55) {
+        ctx.strokeStyle = '#FFFBEB';
+        ctx.lineWidth = 1.6;
+        const spLen = radius * 0.45 * (1 - p);
+        ctx.beginPath();
+        ctx.moveTo(r.x - spLen, r.y);
+        ctx.lineTo(r.x + spLen, r.y);
+        ctx.moveTo(r.x, r.y - spLen);
+        ctx.lineTo(r.x, r.y + spLen);
+        ctx.stroke();
+      }
     }
 
-    // 2. 天雷锯齿闪电链
-    for (const a of this.arcs) {
-      const alpha = (a.life / a.maxLife) * 0.75;
+    // 1.5 全屏大招漫天飞剑/神虹洗地特效
+    for (const s of this.ultStreaks) {
+      const alpha = Math.min(0.88, (s.life / s.maxLife) * 1.3);
+      ctx.save();
       ctx.globalAlpha = alpha;
-      ctx.strokeStyle = a.color;
-      ctx.lineWidth = 2.0;
+      ctx.translate(s.x, s.y);
+      ctx.rotate(Math.atan2(s.vy, s.vx));
+      ctx.strokeStyle = s.color;
+      ctx.lineWidth = 3.2;
       ctx.beginPath();
+      ctx.moveTo(-28, 0);
+      ctx.lineTo(10, 0);
+      ctx.stroke();
+      ctx.strokeStyle = '#FFFDF7';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(-16, 0);
+      ctx.lineTo(12, 0);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 2. 双层高亮锯齿闪电链 + 落雷光闪
+    for (const a of this.arcs) {
+      const alpha = (a.life / a.maxLife) * 0.88;
+      const jags: Array<{ x: number; y: number }> = [];
       a.points.forEach((pt, idx) => {
-        if (idx === 0) ctx.moveTo(pt.x, pt.y);
+        if (idx === 0) jags.push(pt);
         else {
           const prev = a.points[idx - 1];
-          const midX = (prev.x + pt.x) / 2 + (Math.random() - 0.5) * 12;
-          const midY = (prev.y + pt.y) / 2 + (Math.random() - 0.5) * 8;
-          ctx.lineTo(midX, midY);
-          ctx.lineTo(pt.x, pt.y);
+          jags.push({
+            x: (prev.x + pt.x) / 2 + (Math.random() - 0.5) * 14,
+            y: (prev.y + pt.y) / 2 + (Math.random() - 0.5) * 10
+          });
+          jags.push(pt);
         }
       });
+      ctx.globalAlpha = alpha;
+      ctx.strokeStyle = a.color;
+      ctx.lineWidth = 3.6;
+      ctx.beginPath();
+      jags.forEach((pt, idx) => (idx === 0 ? ctx.moveTo(pt.x, pt.y) : ctx.lineTo(pt.x, pt.y)));
+      ctx.stroke();
+
+      ctx.strokeStyle = '#FAF5FF';
+      ctx.lineWidth = 1.4;
       ctx.stroke();
     }
 

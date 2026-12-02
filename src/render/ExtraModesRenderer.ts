@@ -835,12 +835,12 @@ export class ExtraModesRenderer {
     );
     const barContentH = 44;
     const topH = topSafeOffset + barContentH;
-    const spellStripH = 26;
-    const skillStripH = 30;
-    const bottomH = 86 + this.safeArea.bottom;
+    const spellStripH = 25;
+    const skillStripH = 28;
+    const bottomH = 80 + this.safeArea.bottom;
 
-    // v4.2 蓝队地图瘦身：移除顶栏6古战场蚂蚁条 + 棋盘微缩至 h * 0.282，释放 +50px 兵线视野！
-    const boardSz = Math.min(w - 42, Math.round(h * 0.282));
+    // v5.0 进一步精简下方棋盘占比至 h * 0.256，为中央三路千人演武古战场再腾出 +28px 舒展视野！
+    const boardSz = Math.min(w - 58, Math.round(h * 0.256));
     const boardX = Math.round((w - boardSz) / 2);
     const boardY = h - bottomH - boardSz - 4;
     this.pvpBoardRect = { x: boardX, y: boardY, w: boardSz, h: boardSz };
@@ -1056,59 +1056,91 @@ export class ExtraModesRenderer {
     ctx.fillStyle = this.pvp.arenaConfig.tintOverlay;
     ctx.fillRect(ar.x, ar.y, ar.w, ar.h);
 
-    // 三条演武古道石板线
+    // 三条演武古道石板线（随每 10 阶动态主殿阵型智能连接敌我大殿！）
+    const eHallX = ar.x + this.pvp.currentFormation.enemyHallX * ar.w;
+    const pHallX = ar.x + this.pvp.currentFormation.playerHallX * ar.w;
     for (const lane of [0, 1, 2]) {
       const lx = ar.x + (0.2 + lane * 0.3) * ar.w;
-      ctx.strokeStyle = 'rgba(182, 155, 114, 0.34)';
+      ctx.strokeStyle = 'rgba(182, 155, 114, 0.36)';
       ctx.lineWidth = 14;
       ctx.beginPath();
-      ctx.moveTo(lx, ar.y + 8);
-      ctx.lineTo(lx, ar.y + ar.h - 8);
+      ctx.moveTo(eHallX, ar.y + ar.h * 0.09);
+      ctx.lineTo(lx, ar.y + ar.h * 0.24);
+      ctx.lineTo(lx, ar.y + ar.h * 0.76);
+      ctx.lineTo(pHallX, ar.y + ar.h * 0.91);
       ctx.stroke();
     }
 
-    // 不同修仙古战场的独特国风地貌奇观
+    // 左上角显示当前 10 阶轮换阵型铭牌
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    ctx.font = `bold 9px ${SERIF_FONT}`;
+    ctx.fillStyle = this.pvp.arenaConfig.accentColor;
+    ctx.fillText(`⚔ ${this.pvp.currentFormation.name}`, ar.x + 8, ar.y + 5);
+
+    // 不同修仙古战场的独特国风实体地貌奇观
     const aid = this.pvp.arenaConfig.id;
     const midY = ar.y + ar.h * 0.5;
     if (aid === 'shushan') {
-      // 蜀山万剑冢：两侧斜插古剑剪影
-      ctx.strokeStyle = 'rgba(154, 107, 22, 0.38)';
-      ctx.lineWidth = 2.2;
-      for (const sx of [0.07, 0.35, 0.65, 0.93]) {
+      // 蜀山万剑冢：两侧斜插发光残剑碑阵
+      ctx.strokeStyle = 'rgba(180, 83, 9, 0.52)';
+      ctx.lineWidth = 2.6;
+      for (const sx of [0.08, 0.35, 0.65, 0.92]) {
         const px = ar.x + sx * ar.w;
         ctx.beginPath();
-        ctx.moveTo(px - 5, midY + 18);
-        ctx.lineTo(px + 4, midY - 16);
+        ctx.moveTo(px - 6, midY + 20);
+        ctx.lineTo(px + 5, midY - 18);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(px - 7, midY - 7);
+        ctx.lineTo(px + 7, midY - 3);
         ctx.stroke();
       }
     } else if (aid === 'lihuo') {
-      // 离火焚天谷：中线赤红熔岩裂隙
-      ctx.fillStyle = 'rgba(200, 62, 55, 0.18)';
-      ctx.fillRect(ar.x + 10, midY - 9, ar.w - 20, 18);
+      // 离火焚天谷：中线翻滚岩浆裂隙
+      ctx.fillStyle = 'rgba(200, 62, 55, 0.22)';
+      ctx.fillRect(ar.x + 10, midY - 10, ar.w - 20, 20);
+      ctx.strokeStyle = 'rgba(245, 158, 11, 0.55)';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(ar.x + 16, midY);
+      ctx.lineTo(ar.x + ar.w * 0.35, midY - 5);
+      ctx.lineTo(ar.x + ar.w * 0.65, midY + 5);
+      ctx.lineTo(ar.x + ar.w - 16, midY);
+      ctx.stroke();
     } else if (aid === 'beiming') {
-      // 北冥玄冰渊：寒霜冰河横贯中场
-      ctx.fillStyle = 'rgba(47, 111, 208, 0.16)';
+      // 北冥玄冰渊：寒霜冰晶河道横贯中场
+      ctx.fillStyle = 'rgba(47, 111, 208, 0.20)';
       ctx.fillRect(ar.x + 8, midY - 10, ar.w - 16, 20);
+    } else if (aid === 'jiuxiao') {
+      // 九霄雷劫台：左右紫霄引雷铜柱
+      for (const sx of [0.09, 0.91]) {
+        const px = ar.x + sx * ar.w;
+        ctx.fillStyle = 'rgba(109, 40, 217, 0.32)';
+        ctx.fillRect(px - 5, midY - 18, 10, 36);
+        ctx.strokeStyle = '#7C3AED';
+        ctx.strokeRect(px - 5, midY - 18, 10, 36);
+      }
     } else if (aid === 'hongmeng') {
-      // 鸿蒙紫霄宫：中央旋转太极道纹 + 当前当令五灵提示
+      // 鸿蒙紫霄宫：中央旋转太极道纹
       ctx.save();
       ctx.translate(ar.x + ar.w / 2, midY);
       ctx.rotate(animTime * 0.5);
-      ctx.strokeStyle = 'rgba(217, 119, 6, 0.38)';
-      ctx.lineWidth = 1.6;
+      ctx.strokeStyle = 'rgba(217, 119, 6, 0.42)';
+      ctx.lineWidth = 1.8;
       ctx.beginPath();
-      ctx.arc(0, 0, 34, 0, Math.PI * 2);
+      ctx.arc(0, 0, 36, 0, Math.PI * 2);
       ctx.stroke();
       ctx.restore();
     }
 
-    // 中场【太初仙晶灵脉】（占领方持续回灵石！）
+    // 中场实体【太初仙晶矿簇】（双方小人争夺占领喷灵石！）
     const cryColor =
       this.pvp.crystalOwner === 'player'
-        ? '#2F9E77'
+        ? '#10B981'
         : this.pvp.crystalOwner === 'enemy'
-          ? '#7C3AED'
-          : '#B69B72';
+          ? '#8B5CF6'
+          : '#D97706';
     ctx.strokeStyle = cryColor;
     ctx.lineWidth = 1.5;
     ctx.setLineDash([5, 4]);
@@ -1118,7 +1150,26 @@ export class ExtraModesRenderer {
     ctx.stroke();
     ctx.setLineDash([]);
 
-    drawRoundedRect(ctx, ar.x + ar.w / 2 - 48, midY - 9, 96, 18, 9);
+    // 绘制中场菱形发光仙晶簇实体
+    const mxMid = ar.x + ar.w / 2;
+    const cryPulse = 1 + Math.sin(animTime * 5) * 0.08;
+    ctx.save();
+    ctx.translate(mxMid, midY - 14);
+    ctx.scale(cryPulse, cryPulse);
+    ctx.fillStyle = cryColor;
+    ctx.beginPath();
+    ctx.moveTo(0, -11);
+    ctx.lineTo(8, 0);
+    ctx.lineTo(0, 9);
+    ctx.lineTo(-8, 0);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = '#FFFBEB';
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+    ctx.restore();
+
+    drawRoundedRect(ctx, mxMid - 48, midY - 3, 96, 16, 8);
     ctx.fillStyle = 'rgba(250, 246, 238, 0.96)';
     ctx.fill();
     ctx.lineWidth = 1.2;
@@ -1126,34 +1177,34 @@ export class ExtraModesRenderer {
     ctx.stroke();
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.font = `bold 9px ${SERIF_FONT}`;
+    ctx.font = `bold 8.5px ${SERIF_FONT}`;
     ctx.fillStyle = cryColor;
     const cryText =
       this.pvp.crystalOwner === 'player'
-        ? '我宗占领仙晶+灵'
+        ? '✦我宗占领仙晶+灵'
         : this.pvp.crystalOwner === 'enemy'
-          ? '敌占中场仙晶'
-          : `${this.pvp.arenaConfig.lawName}`;
-    ctx.fillText(cryText, ar.x + ar.w / 2, midY);
+          ? '⚠️敌占中场仙晶'
+          : `争夺仙晶·${this.pvp.arenaConfig.lawName}`;
+    ctx.fillText(cryText, mxMid, midY + 5);
 
-    // 双方镇宗主殿 & 护山八卦大阵光环
+    // 双方镇宗主殿 & 护山八卦大阵光环（按每 10 阶动态阵型偏置！）
     const fImg = this.assets.get('furnace_jade');
-    const drawMainHall = (fyNorm: number, isPlayer: boolean) => {
-      const cx = ar.x + ar.w * 0.5;
+    const drawMainHall = (fxNorm: number, fyNorm: number, isPlayer: boolean) => {
+      const cx = ar.x + ar.w * fxNorm;
       const cy = ar.y + fyNorm * ar.h;
       ctx.save();
       ctx.translate(cx, cy);
       ctx.rotate(animTime * (isPlayer ? 0.6 : -0.6));
-      ctx.strokeStyle = isPlayer ? 'rgba(47, 158, 119, 0.42)' : 'rgba(124, 58, 237, 0.36)';
-      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = isPlayer ? 'rgba(47, 158, 119, 0.48)' : 'rgba(124, 58, 237, 0.42)';
+      ctx.lineWidth = 1.6;
       ctx.beginPath();
       ctx.arc(0, 0, 24, 0, Math.PI * 2);
       ctx.stroke();
       ctx.restore();
       if (fImg) ctx.drawImage(fImg, cx - 18, cy - 18, 36, 36);
     };
-    drawMainHall(0.09, false);
-    drawMainHall(0.91, true);
+    drawMainHall(this.pvp.currentFormation.enemyHallX, 0.09, false);
+    drawMainHall(this.pvp.currentFormation.playerHallX, 0.91, true);
 
     // 左右四座 3D【诛邪飞剑外塔】
     const twImg = this.assets.get('sect_sword_tower');
@@ -1184,11 +1235,13 @@ export class ExtraModesRenderer {
 
     // 绘制双方微缩 3D 玉雕修士、护宗灵兽与禁地太上老祖！（按 y 深度排序呈现立体遮挡）
     const sorted = [...this.pvp.fighters].sort((a, b) => a.y - b.y);
-    for (const f of sorted) {
+    sorted.forEach((f, idx) => {
       const fx = ar.x + f.x * ar.w;
-      const fy = ar.y + f.y * ar.h;
+      const bob = f.freezeTimer > 0 || f.castAnimTimer > 0 ? 0 : Math.sin(animTime * 10 + idx * 1.9) * 1.8;
+      const lungeY = f.castAnimTimer > 0 ? (f.faction === 'player' ? -6 : 6) : 0;
+      const fy = ar.y + f.y * ar.h + bob + lungeY;
       const baseSz = f.isPatriarch ? 48 : f.isBossBeast ? 42 : f.tier >= 4 ? 30 : 25;
-      const castScale = f.castAnimTimer > 0 ? 1.16 : 1.0;
+      const castScale = f.castAnimTimer > 0 ? 1.15 : 1.0;
       const sz = baseSz * castScale;
 
       // 阵营灵环底座
@@ -1223,7 +1276,7 @@ export class ExtraModesRenderer {
         ctx.fillStyle = '#D97706';
         ctx.fillText(f.faction === 'player' ? '太上老祖' : '敌宗老祖', fx, hpY - 6);
       }
-    }
+    });
 
     // 绘制飞剑、火球、紫电、冰晶与近战半月刀光特效！
     for (const s of this.pvp.shots) {
@@ -1665,23 +1718,46 @@ export class ExtraModesRenderer {
     ctx.stroke();
 
     ctx.textAlign = 'left';
-    ctx.font = `bold 9.5px ${SERIF_FONT}`;
+    ctx.font = `bold 9px ${SERIF_FONT}`;
     ctx.fillStyle = this.taihuang.bossWarningText ? PALETTE.cinnabar : PALETTE.inkMuted;
     ctx.fillText(
-      this.taihuang.bossWarningText || '提示：近战置弯道截停顺劈，远程置高台施法！',
-      16,
+      this.taihuang.bossWarningText || `${this.taihuang.currentBiome.name} · ${this.taihuang.currentTopology.bannerTip}`,
+      14,
       warnY + warnBarH / 2,
-      w - 208
+      w - 256
     );
 
-    // 右侧快捷：[🔥淬阵Lv.X] + [合凡] + [神石 / 雷符 / 🎁赐灵]
+    // 右侧快捷：[🪨剑闸] + [🔥淬阵Lv.X] + [合凡] + [神石/雷符/🎁赐灵]
+    const trapReady = this.taihuang.trapCooldown <= 0;
+    this.drawMiniTopBtn(
+      ctx,
+      w - 238,
+      warnY + 2,
+      54,
+      warnBarH - 4,
+      trapReady ? '🪨剑闸' : `🪨${Math.ceil(this.taihuang.trapCooldown)}s`,
+      () => {
+        if (!this.taihuang.castRockfallTrap()) {
+          this.sound.playClick();
+          this.showToast(
+            this.taihuang.trapCooldown > 0
+              ? `断龙落石闸装填中，余 ${Math.ceil(this.taihuang.trapCooldown)} 秒`
+              : '请待妖兽踏入咽喉弯道再落闸轰杀！'
+          );
+        }
+      },
+      'th_rock_trap_btn',
+      regBtn,
+      trapReady && this.taihuang.monsters.length > 0
+    );
+
     const tpCost = this.taihuang.getTemperCost();
     const canTp = this.taihuang.spiritStones >= tpCost;
     this.drawMiniTopBtn(
       ctx,
-      w - 188,
+      w - 180,
       warnY + 2,
-      74,
+      68,
       warnBarH - 4,
       `🔥淬${this.taihuang.temperLevel}(${formatCompactNum(tpCost)})`,
       () => {
@@ -1695,7 +1771,7 @@ export class ExtraModesRenderer {
       canTp
     );
 
-    this.drawMiniTopBtn(ctx, w - 110, warnY + 2, 42, warnBarH - 4, '合凡', () => {
+    this.drawMiniTopBtn(ctx, w - 108, warnY + 2, 40, warnBarH - 4, '合凡', () => {
       const n = this.taihuang.autoMergeTier1();
       this.showToast(n > 0 ? `已合并 ${n} 对凡品修士` : '暂无可安全合并的凡品');
     }, 'th_auto_merge', regBtn);
@@ -1840,85 +1916,176 @@ export class ExtraModesRenderer {
     regBtn: RegisterBtnFn
   ): void {
     const ar = this.thArenaRect;
+    const topo = this.taihuang.currentTopology;
+    const biome = this.taihuang.currentBiome;
+
     ctx.save();
     drawRoundedRect(ctx, ar.x, ar.y, ar.w, ar.h, 12);
-    ctx.fillStyle = 'rgba(244, 238, 226, 0.88)';
+    ctx.fillStyle = biome.groundTint;
     ctx.fill();
     ctx.clip();
 
-    // 1. 绘制九曲盘山石道（外层青石崖边 + 内层古道沙砾 + 动态流光路标箭头）
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-    ctx.strokeStyle = '#C7B89E';
-    ctx.lineWidth = 30;
-    ctx.beginPath();
-    TAIHUANG_PATH_POINTS.forEach(([nx, ny], idx) => {
-      const px = ar.x + nx * ar.w;
-      const py = ar.y + ny * ar.h;
-      if (idx === 0) ctx.moveTo(px, py);
-      else ctx.lineTo(px, py);
-    });
-    ctx.stroke();
-
-    ctx.strokeStyle = '#EFE6D5';
-    ctx.lineWidth = 22;
-    ctx.stroke();
-
-    // 动态行军方向虚线指引（v4.2 开波 2 秒高亮对应五行颜色预警光带！）
-    const previewActive = this.taihuang.wavePreviewTimer > 0;
-    const previewColor = ELEMENT_META[this.taihuang.wavePreviewElement]?.color ?? '#C83E37';
-    ctx.strokeStyle = previewActive ? previewColor : 'rgba(200, 62, 55, 0.25)';
-    ctx.lineWidth = previewActive ? 5 : 3;
-    ctx.setLineDash(previewActive ? [12, 8] : [8, 12]);
-    ctx.lineDashOffset = -animTime * (previewActive ? 68 : 28);
-    ctx.stroke();
-    ctx.setLineDash([]);
-
-    // 2. 绘制左上【北冥魔渊·出生点】漩涡 & 左下【护宗山门丹炉·终点】
-    const [sx0, sy0] = TAIHUANG_PATH_POINTS[0];
-    const spawnX = ar.x + sx0 * ar.w;
-    const spawnY = ar.y + sy0 * ar.h;
-    ctx.save();
-    ctx.translate(spawnX, spawnY);
-    ctx.rotate(animTime * 1.8);
-    ctx.fillStyle = 'rgba(109, 40, 217, 0.28)';
-    ctx.beginPath();
-    ctx.arc(0, 0, 18, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = '#7C3AED';
-    ctx.lineWidth = 2;
-    ctx.strokeRect(-11, -11, 22, 22);
-    ctx.restore();
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.font = `bold 9.5px ${SERIF_FONT}`;
-    ctx.fillStyle = '#6D28D9';
-    ctx.fillText('魔渊起点', spawnX + 16, spawnY - 17);
-
-    // 终点【护宗山门 + 飞剑护塔 + 紫金丹炉】
-    const [ex0, ey0] = TAIHUANG_PATH_POINTS[TAIHUANG_PATH_POINTS.length - 1];
-    const endX = ar.x + ex0 * ar.w;
-    const endY = ar.y + ey0 * ar.h;
-    const fImg = this.assets.get('furnace_jade');
-    if (fImg) {
-      ctx.drawImage(fImg, endX - 22, endY - 24, 44, 44);
-    }
-    const gRatio = Math.max(0, this.taihuang.furnace.hp / this.taihuang.furnace.maxHp);
-    drawRoundedRect(ctx, endX - 30, endY + 18, 86, 11, 5);
-    ctx.fillStyle = 'rgba(31,27,24,0.85)';
-    ctx.fill();
-    if (gRatio > 0) {
-      drawRoundedRect(ctx, endX - 30, endY + 18, Math.max(6, 86 * gRatio), 11, 5);
-      ctx.fillStyle = gRatio > 0.35 ? '#2F9E77' : '#C83E37';
+    // 0. 秘境天光水墨染色与天气微粒
+    ctx.fillStyle = biome.skyTint;
+    ctx.fillRect(ar.x, ar.y, ar.w, ar.h);
+    ctx.fillStyle = biome.particleColor;
+    for (let i = 0; i < 10; i++) {
+      const seed = i * 89.3;
+      const px = ar.x + (((seed + animTime * 24) % ar.w) + ar.w) % ar.w;
+      const py = ar.y + (((seed * 1.7 + animTime * (biome.particleKind === 'ember' ? -28 : 22)) % ar.h) + ar.h) % ar.h;
+      ctx.beginPath();
+      ctx.arc(px, py, 2.0, 0, Math.PI * 2);
       ctx.fill();
     }
-    ctx.font = `bold 8.5px sans-serif`;
-    ctx.fillStyle = '#FAF6EE';
-    ctx.fillText(
-      `山门 ${Math.ceil(this.taihuang.furnace.hp)}/${this.taihuang.furnace.maxHp}`,
-      endX + 13,
-      endY + 23.5
-    );
+
+    // 1. 绘制多路线立体青石悬崖栈道（底层岩壁阴影 + 青石路缘 + 古道沙砾 + 行军流光虚线）
+    const previewActive = this.taihuang.wavePreviewTimer > 0;
+    const previewColor = ELEMENT_META[this.taihuang.wavePreviewElement]?.color ?? '#C83E37';
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    for (const pathPts of topo.paths) {
+      // 悬崖岩壁厚度立面阴影
+      ctx.strokeStyle = 'rgba(78, 64, 50, 0.34)';
+      ctx.lineWidth = 30;
+      ctx.beginPath();
+      pathPts.forEach(([nx, ny], idx) => {
+        const px = ar.x + nx * ar.w;
+        const py = ar.y + ny * ar.h + 4.5;
+        if (idx === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      });
+      ctx.stroke();
+
+      // 外层青石崖边
+      ctx.strokeStyle = biome.roadOuterColor;
+      ctx.lineWidth = 27;
+      ctx.beginPath();
+      pathPts.forEach(([nx, ny], idx) => {
+        const px = ar.x + nx * ar.w;
+        const py = ar.y + ny * ar.h;
+        if (idx === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      });
+      ctx.stroke();
+
+      // 内层古道石板
+      ctx.strokeStyle = biome.roadInnerColor;
+      ctx.lineWidth = 20;
+      ctx.stroke();
+
+      // 动态行军方向虚线指引
+      ctx.strokeStyle = previewActive ? previewColor : 'rgba(200, 62, 55, 0.26)';
+      ctx.lineWidth = previewActive ? 4.5 : 2.6;
+      ctx.setLineDash(previewActive ? [12, 8] : [8, 12]);
+      ctx.lineDashOffset = -animTime * (previewActive ? 68 : 28);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    // 1.5 绘制咽喉弯道【断龙落石剑闸】可点击机关阵眼！
+    const trapReady = this.taihuang.trapCooldown <= 0;
+    topo.trapPoints.forEach(([txNorm, tyNorm], tIdx) => {
+      const tx = ar.x + txNorm * ar.w;
+      const ty = ar.y + tyNorm * ar.h;
+      const pulse = trapReady ? 1 + Math.sin(animTime * 6) * 0.1 : 0.92;
+      ctx.save();
+      ctx.translate(tx, ty);
+      ctx.scale(pulse, pulse);
+      ctx.fillStyle = trapReady ? 'rgba(217, 119, 6, 0.22)' : 'rgba(107, 91, 69, 0.14)';
+      ctx.beginPath();
+      ctx.arc(0, 0, 15, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = trapReady ? '#D97706' : 'rgba(107, 91, 69, 0.45)';
+      ctx.lineWidth = 1.6;
+      ctx.setLineDash([4, 3]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.font = `bold 8.5px ${SERIF_FONT}`;
+      ctx.fillStyle = trapReady ? '#92400E' : PALETTE.inkMuted;
+      ctx.fillText(trapReady ? '🪨点落闸' : `${Math.ceil(this.taihuang.trapCooldown)}s`, 0, 0);
+      ctx.restore();
+      regBtn(`th_map_trap_${tIdx}`, tx - 20, ty - 20, 40, 40, () => {
+        if (!this.taihuang.castRockfallTrap()) {
+          this.sound.playClick();
+          this.showToast(
+            this.taihuang.trapCooldown > 0
+              ? `断龙剑闸冷却中（余 ${Math.ceil(this.taihuang.trapCooldown)}s）`
+              : '待妖潮经过此咽喉时点击落闸轰杀！'
+          );
+        }
+      });
+    });
+
+    // 2. 绘制所有【魔渊裂隙出生点】漩涡 & 所有【护宗山门丹炉终点】（支持中心回字阵、双山门、右下断崖！）
+    const drawnSpawns = new Set<string>();
+    for (const pathPts of topo.paths) {
+      const [sx0, sy0] = pathPts[0];
+      const key = `${sx0.toFixed(2)}_${sy0.toFixed(2)}`;
+      if (drawnSpawns.has(key)) continue;
+      drawnSpawns.add(key);
+      const spawnX = ar.x + sx0 * ar.w;
+      const spawnY = ar.y + sy0 * ar.h;
+      ctx.save();
+      ctx.translate(spawnX, spawnY);
+      ctx.rotate(animTime * 1.8);
+      ctx.fillStyle = 'rgba(109, 40, 217, 0.28)';
+      ctx.beginPath();
+      ctx.arc(0, 0, 17, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#7C3AED';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(-10, -10, 20, 20);
+      ctx.restore();
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.font = `bold 9px ${SERIF_FONT}`;
+      ctx.fillStyle = '#6D28D9';
+      ctx.fillText('魔渊', spawnX, spawnY - 17);
+    }
+
+    const fImg = this.assets.get('furnace_jade');
+    const gRatio = Math.max(0, this.taihuang.furnace.hp / this.taihuang.furnace.maxHp);
+    topo.gates.forEach(([ex0, ey0], gIdx) => {
+      const endX = ar.x + ex0 * ar.w;
+      const endY = ar.y + ey0 * ar.h;
+      if (gRatio < 0.35) {
+        ctx.beginPath();
+        ctx.arc(endX, endY, 24 + Math.sin(animTime * 10) * 2, 0, Math.PI * 2);
+        ctx.strokeStyle = 'rgba(220, 38, 38, 0.72)';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      }
+      if (fImg) {
+        ctx.drawImage(fImg, endX - 20, endY - 22, 40, 40);
+      }
+      if (gIdx === 0 || topo.gates.length > 1) {
+        const barW = topo.gates.length > 1 ? 66 : 84;
+        const barX = Math.max(ar.x + 4, Math.min(ar.x + ar.w - barW - 4, endX - barW / 2));
+        const barY = Math.min(ar.y + ar.h - 14, endY + 17);
+        drawRoundedRect(ctx, barX, barY, barW, 11, 5);
+        ctx.fillStyle = 'rgba(31,27,24,0.85)';
+        ctx.fill();
+        if (gRatio > 0) {
+          drawRoundedRect(ctx, barX, barY, Math.max(6, barW * gRatio), 11, 5);
+          ctx.fillStyle = gRatio > 0.35 ? '#2F9E77' : '#C83E37';
+          ctx.fill();
+        }
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.font = `bold 8px sans-serif`;
+        ctx.fillStyle = '#FAF6EE';
+        ctx.fillText(
+          topo.gates.length > 1
+            ? `山门${Math.ceil(this.taihuang.furnace.hp)}`
+            : `山门 ${Math.ceil(this.taihuang.furnace.hp)}/${this.taihuang.furnace.maxHp}`,
+          barX + barW / 2,
+          barY + 5.5
+        );
+      }
+    });
 
     // 3. 绘制【阵】字十字增幅金线
     for (const p of this.taihuang.pads) {
@@ -2071,17 +2238,25 @@ export class ExtraModesRenderer {
       }
     }
 
-    // 5. 绘制盘山道上的浩荡妖潮与五灵词缀妖王（按路程排序）
+    // 5. 绘制盘山道上的浩荡水墨妖兽立绘与五灵词缀妖王（彻底淘汰简陋纯色小圆片！）
     const sortedMonsters = [...this.taihuang.monsters].sort((a, b) => a.dist - b.dist);
-    for (const m of sortedMonsters) {
+    sortedMonsters.forEach((m, idx) => {
       const mx = ar.x + m.x * ar.w;
       const my = ar.y + m.y * ar.h;
       const elemMeta = ELEMENT_META[m.element];
 
       if (m.isBoss && m.bossSprite) {
         const bImg = this.assets.get(m.bossSprite);
-        const bSz = m.bossRank === 'final100' ? 50 : m.bossRank === 'major50' ? 46 : 40;
-        if (bImg) ctx.drawImage(bImg, mx - bSz / 2, my - bSz * 0.6, bSz, bSz);
+        const bSz = m.bossRank === 'final100' ? 50 : m.bossRank === 'major50' ? 46 : 42;
+        const bob = m.freezeTimer > 0 ? 0 : Math.sin(animTime * 8) * 1.8;
+        if (bImg) {
+          ctx.save();
+          ctx.translate(mx, my + bob);
+          if (m.dirX > 0.002) ctx.scale(-1, 1);
+          if (m.hitFlash > 0) ctx.globalAlpha = 0.72;
+          ctx.drawImage(bImg, -bSz / 2, -bSz * 0.6, bSz, bSz);
+          ctx.restore();
+        }
 
         // 妖王血条与五灵印
         const bw = 46;
@@ -2093,26 +2268,66 @@ export class ExtraModesRenderer {
         ctx.fillStyle = elemMeta.color;
         ctx.fillText(`[${elemMeta.short}]${m.name}`, mx, my - bSz * 0.65 - 7);
       } else {
-        // 精巧水墨妖兽圆牌（小巧密集，凸显怪潮压境！）
-        const r = m.blockedByPadIdx !== null ? 10.5 : 9.5;
-        ctx.beginPath();
-        ctx.arc(mx, my, r, 0, Math.PI * 2);
-        ctx.fillStyle = m.freezeTimer > 0 ? '#DBEAFE' : elemMeta.bg;
-        ctx.fill();
-        ctx.strokeStyle = m.blockedByPadIdx !== null ? '#D97706' : elemMeta.color;
-        ctx.lineWidth = m.blockedByPadIdx !== null ? 2.2 : 1.4;
-        ctx.stroke();
+        const mobImg = m.mobSpriteKey ? this.assets.get(m.mobSpriteKey) : undefined;
+        const bob =
+          m.freezeTimer > 0
+            ? 0
+            : Math.sin(animTime * (m.isFlying ? 15 : 11) + idx * 1.6) * (m.isFlying ? 3.0 : 1.8);
 
-        ctx.font = `bold 10px ${SERIF_FONT}`;
-        ctx.fillStyle = PALETTE.inkChar;
-        ctx.fillText(m.hanzi, mx, my + 0.5);
+        if (mobImg && mobImg.width) {
+          const mSz = m.blockedByPadIdx !== null ? 28 : 25;
+          // 脚底阴影与交锋金环
+          ctx.beginPath();
+          ctx.ellipse(mx, my + 8, 9, 4, 0, 0, Math.PI * 2);
+          ctx.fillStyle = m.blockedByPadIdx !== null ? 'rgba(217, 119, 6, 0.35)' : 'rgba(31, 27, 24, 0.22)';
+          ctx.fill();
+
+          ctx.save();
+          ctx.translate(mx, my - 2 + bob);
+          if (m.dirX > 0.002) ctx.scale(-1, 1);
+          if (m.hitFlash > 0) ctx.globalAlpha = 0.7;
+          ctx.drawImage(mobImg, -mSz / 2, -mSz / 2, mSz, mSz);
+          ctx.restore();
+        } else {
+          const r = m.blockedByPadIdx !== null ? 10.5 : 9.5;
+          ctx.beginPath();
+          ctx.arc(mx, my, r, 0, Math.PI * 2);
+          ctx.fillStyle = m.freezeTimer > 0 ? '#DBEAFE' : elemMeta.bg;
+          ctx.fill();
+          ctx.strokeStyle = m.blockedByPadIdx !== null ? '#D97706' : elemMeta.color;
+          ctx.lineWidth = 1.6;
+          ctx.stroke();
+          ctx.font = `bold 10px ${SERIF_FONT}`;
+          ctx.fillStyle = PALETTE.inkChar;
+          ctx.fillText(m.hanzi, mx, my + 0.5);
+        }
 
         // 小怪血条
-        ctx.fillStyle = 'rgba(31,27,24,0.75)';
-        ctx.fillRect(mx - 10, my - r - 5, 20, 2.5);
-        ctx.fillStyle = '#E11D48';
-        ctx.fillRect(mx - 10, my - r - 5, 20 * Math.max(0, m.hp / m.maxHp), 2.5);
+        ctx.fillStyle = 'rgba(31,27,24,0.78)';
+        ctx.fillRect(mx - 11, my - 16, 22, 2.6);
+        ctx.fillStyle = m.isFlying ? '#8B5CF6' : '#E11D48';
+        ctx.fillRect(mx - 11, my - 16, 22 * Math.max(0, m.hp / m.maxHp), 2.6);
       }
+    });
+
+    // 换界移阵 3 秒水墨卷轴横幅提示
+    if (this.taihuang.stageShiftBannerTimer > 0) {
+      ctx.save();
+      ctx.globalAlpha = Math.min(0.94, this.taihuang.stageShiftBannerTimer * 0.75);
+      const sw = Math.min(ar.w - 16, 336);
+      const sx = ar.x + (ar.w - sw) / 2;
+      const sy = ar.y + 34;
+      drawRoundedRect(ctx, sx, sy, sw, 32, 8);
+      ctx.fillStyle = 'rgba(31, 27, 24, 0.88)';
+      ctx.fill();
+      ctx.strokeStyle = PALETTE.goldBright;
+      ctx.stroke();
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.font = `bold 10.5px ${SERIF_FONT}`;
+      ctx.fillStyle = '#FDE68A';
+      ctx.fillText(this.taihuang.stageShiftBannerText, sx + sw / 2, sy + 16, sw - 14);
+      ctx.restore();
     }
 
     // 6. 绘制近战顺劈半月刀弧、震地金波与远程五灵飞剑火球特效！

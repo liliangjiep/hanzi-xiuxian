@@ -21,8 +21,15 @@ import {
   SpellEvolutionStage,
   SpellId
 } from '../data/spells';
+import {
+  DefenseFormationConfig,
+  getDefenseFormation,
+  getStageBiome,
+  StageBiomeConfig
+} from '../data/stageMaps';
 import { getRealmStage } from '../data/talents';
 import { applyArmorDamage, getWaveDefinition, WaveEnemyEntry } from '../data/waves';
+import { resolveMobSpriteKey } from '../render/AssetLoader';
 import { SoundEngine } from '../audio/SoundEngine';
 import { FurnaceSystem } from './FurnaceSystem';
 import { createTileUid, GridBoard } from './GridBoard';
@@ -59,6 +66,17 @@ export interface VisualEvent {
   radius?: number;
   points?: Array<{ x: number; y: number }>;
   idiomName?: string;
+}
+
+export interface BattleProp {
+  id: string;
+  kind: 'fire_barrel' | 'barricade';
+  x: number;
+  y: number;
+  hp: number;
+  maxHp: number;
+  exploded: boolean;
+  hitFlash: number;
 }
 
 export class ThreeLanePathStrategy implements PathStrategy {
@@ -135,11 +153,23 @@ export class BattleSession {
 
   public enemies: EnemyUnit[] = [];
   public projectiles: Projectile[] = [];
+  public props: BattleProp[] = [];
   public visualEvents: VisualEvent[] = [];
   public spawnQueue: WaveEnemyEntry[] = [];
   private spawnTimer = 0.6;
   private spawnInterval = 1.0;
   private waveClearDelay = 0;
+
+  // v5.0 1~1500 关动态大地图秘境 + 阿斗式 6 大动态丹炉阵位 + 炉前本命护法灵将
+  public currentBiome: StageBiomeConfig = getStageBiome(1);
+  public currentFormation: DefenseFormationConfig = getDefenseFormation(1);
+  public activeCoreXs: number[] = [0.5];
+  public guardianSlashCd = 0;
+  public guardianSlashAnim = 0;
+  public waveTookFurnaceHit = false;
+  public stageShiftBannerTimer = 0;
+  public stageShiftBannerTitle = '';
+  public stageShiftBannerSub = '';
 
   public inspectedCell: BoardCell | null = null;
 
@@ -236,7 +266,9 @@ export class BattleSession {
 
     const safeStartWave = isDaily ? 1 : Math.max(1, Math.min(1500, startWave));
     const chapterBonusSpirit = safeStartWave > 1 ? Math.min(6000, (safeStartWave - 1) * 16) : 0;
-    this.spiritStones = 120 + julingLv * 15 + ziqiLv * 15 + chapterBonusSpirit;
+    // v5.0 第 1 关收紧初始灵石为 68（以战养战紧凑刺激，告别开局乱抽无脑躺过）
+    this.spiritStones =
+      (safeStartWave > 1 ? 120 : 68) + julingLv * 12 + ziqiLv * 12 + chapterBonusSpirit;
     this.drawCount = 0;
     this.meltProgress = 0;
     this.brushCount = Math.min(10, 1 + Math.floor(danhuoLv / 10) + preBuffs.extraBrushes);
@@ -255,7 +287,11 @@ export class BattleSession {
 
     this.enemies = [];
     this.projectiles = [];
+    this.props = [];
     this.visualEvents = [];
+    this.guardianSlashCd = 0;
+    this.guardianSlashAnim = 0;
+    this.stageShiftBannerTimer = 0;
     this.activeRelics = [];
     this.relicStacks = {};
     this.pendingRelicChoices = null;
@@ -328,8 +364,8 @@ export class BattleSession {
           this.board.spawnTileAtEmpty('zhen', Math.max(2, startTier - 1), 1);
         }
       } else {
+        // v5.0 第 1 关仅预置 1 枚 Lv.1【剑】，配合 68 灵石与狼潮杀怪爆石，前 10 秒就必须动手抽卡合成！
         this.board.spawnTileAtEmpty('jian', 1, 2);
-        this.board.spawnTileAtEmpty('huo', 1, 7);
       }
       if (preBuffs.hasDaoSeed) {
         this.board.spawnTileAtEmpty('wildcard_dao', 3, 0);
@@ -1255,12 +1291,82 @@ export class BattleSession {
     return this.enemies.find((e) => e.trait === 'boss');
   }
 
+  /** 获取棋盘上品阶最高的出战字块，用于投影至丹炉前方化身【本命护法灵将】（对标赵云贴身护阿斗） */
+  getBestGuardianCell(): BoardCell | null {
+    let best: BoardCell | null = null;
+    for (const c of this.board.cells) {
+      if (!c.tile) continue;
+      if (c.tile.charKey === 'zhen' || c.tile.charKey === 'ju') continue;
+      if (!best || !best.tile || c.tile.tier > best.tile.tier) {
+        best = c;
+      }
+    }
+    return best;
+  }
+
+  /** 点击或火/雷法擦中引爆【赤阳丹火桶】：大范围融甲爆破清屏！ */
+  detonateFireBarrel(propId: string): boolean {
+    const prop = this.props.find((p) => p.id === propId && p.kind === 'fire_barrel' && !p.exploded);
+    if (!prop) return false;
+    prop.exploded = true;
+    this.sound.playCombatSfx('trap_boom');
+    this.visualEvents.push({
+      kind: 'explosion',
+      x: prop.x,
+      y: prop.y,
+      radius: 0.28,
+      color: '#C83E37'
+    });
+    this.visualEvents.push({
+      kind: 'float_text',
+      x: prop.x,
+      y: prop.y - 0.04,
+      text: '💥丹火桶轰爆·融甲清场！',
+      color: '#C83E37'
+    });
+
+    const radius = this.currentBiome.id === 'lava_cavern' ? 0.34 : 0.27;
+    for (const e of this.enemies) {
+      if (Math.hypot(e.x - prop.x, e.y - prop.y) <= radius) {
+        const pctDmg = e.maxHp * (e.trait === 'boss' ? 0.12 : 0.36);
+        const flatDmg = 95 + this.wave * 24;
+        this.damageEnemy(e, pctDmg + flatDmg, 'fire', true, 0.65, true);
+        e.burnTimer = 3.5;
+        e.burnDps = Math.max(e.burnDps, 25 + this.wave * 6);
+        if (e.trait !== 'boss') {
+          e.knockbackVel = Math.max(e.knockbackVel, 0.22);
+        }
+      }
+    }
+    this.props = this.props.filter((p) => !p.exploded);
+    return true;
+  }
+
   setupWave(waveNum: number): void {
+    const prevBiomeId = this.currentBiome?.id;
+    const prevFormId = this.currentFormation?.id;
     this.wave = waveNum;
     this.waveElapsedSec = 0;
     this.isWaveEnraged = false;
     this.deadlockReportedInWave = false;
+    this.waveTookFurnaceHit = false;
     this.bossSealTimer = 6.5;
+
+    // v5.0 更新 30 关秘境地貌与 10 关阿斗式动态丹炉阵位
+    this.currentBiome = getStageBiome(waveNum);
+    this.currentFormation = getDefenseFormation(waveNum);
+    this.activeCoreXs = [...this.currentFormation.coreXs];
+    this.sound.setBiomeMusicalShift(this.currentBiome.chapterIndex);
+
+    if (waveNum > 1 && (this.currentBiome.id !== prevBiomeId || this.currentFormation.id !== prevFormId)) {
+      this.stageShiftBannerTimer = 3.2;
+      this.stageShiftBannerTitle =
+        waveNum % 30 === 1
+          ? `踏入新界【${this.currentBiome.name}】· ${this.currentFormation.name}`
+          : `阵势流转 · 切换【${this.currentFormation.name}】`;
+      this.stageShiftBannerSub = this.currentFormation.bannerTip;
+    }
+
     if (this.activeRelics.includes('relic_dragon_sovereign')) {
       this.furnace.addShield(Math.round(this.furnace.maxHp * 0.25));
     }
@@ -1270,21 +1376,73 @@ export class BattleSession {
       : this.save.getActiveDifficultyConfig().enemyHpMult;
     this.waveTitle =
       this.mode === 'endless_tower'
-        ? `万劫无尽榜 · 第 ${waveNum} 层`
-        : def.title;
-    this.waveElementHint = def.waveElementHint;
+        ? `万劫无尽榜 · 第 ${waveNum} 层【${this.currentBiome.name}】`
+        : this.mode === 'daily_seed'
+          ? `每日渡劫 · 第 ${waveNum} 关【${this.currentBiome.name}】`
+          : `${def.title}`;
+    this.waveElementHint = `${def.waveElementHint} · [${this.currentFormation.shortBadge}]`;
     this.isBossWave = def.isBossWave;
+    this.sound.setBgmMode(def.isBossWave ? 'battle_boss' : 'battle_normal');
+    if (def.isBossWave) {
+      this.sound.playCombatSfx('boss_horn');
+    }
+
+    // 生成本波可交互战场机关：【赤阳丹火桶】（第2关起必刷1~2只爽快清群）+【天罡拒马桩】（第4关起护住炉前）
+    this.props = [];
+    if (waveNum >= 2) {
+      const barrelCnt = this.currentBiome.id === 'lava_cavern' || waveNum % 3 === 0 ? 2 : 1;
+      for (let b = 0; b < barrelCnt; b++) {
+        const bx = barrelCnt === 1 ? 0.35 + this.rng.next() * 0.3 : b === 0 ? 0.26 : 0.74;
+        const by = 0.42 + this.rng.next() * 0.16;
+        this.props.push({
+          id: `prop_barrel_${entitySeq++}`,
+          kind: 'fire_barrel',
+          x: bx,
+          y: by,
+          hp: 1,
+          maxHp: 1,
+          exploded: false,
+          hitFlash: 0
+        });
+      }
+    }
+    if (waveNum >= 4) {
+      for (const cx of this.activeCoreXs) {
+        const barHp = Math.round(120 + waveNum * 28);
+        this.props.push({
+          id: `prop_bar_${entitySeq++}`,
+          kind: 'barricade',
+          x: Math.max(0.16, Math.min(0.84, cx + (this.rng.next() - 0.5) * 0.12)),
+          y: 0.77,
+          hp: barHp,
+          maxHp: barHp,
+          exploded: false,
+          hitFlash: 0
+        });
+      }
+    }
+
     this.spawnInterval = def.spawnInterval;
-    this.spawnTimer = 0.5;
+    this.spawnTimer = 0.4;
     this.spawnQueue = [];
 
     const minions: WaveEnemyEntry[] = [];
     const bosses: WaveEnemyEntry[] = [];
     for (const g of def.groups) {
-      const scaledHp = Math.max(12, Math.round(g.baseHp * diffMult));
+      const scaledHp = Math.max(14, Math.round(g.baseHp * diffMult));
       for (let i = 0; i < g.count; i++) {
-        if (g.trait === 'boss') bosses.push({ ...g, baseHp: scaledHp });
-        else minions.push({ ...g, baseHp: scaledHp });
+        const adjusted: WaveEnemyEntry = {
+          ...g,
+          baseHp: scaledHp,
+          speed: g.speed * this.currentBiome.enemySpeedMult,
+          dodgeRate: g.dodgeRate * this.currentBiome.enemyDodgeMult,
+          armor:
+            this.currentBiome.id === 'venom_marsh'
+              ? Math.max(0, Math.round(g.armor * 0.9))
+              : g.armor
+        };
+        if (g.trait === 'boss') bosses.push(adjusted);
+        else minions.push(adjusted);
       }
     }
     const shuffledMinions = this.rng.shuffle(minions);
@@ -1310,6 +1468,33 @@ export class BattleSession {
 
     const dt = Math.min(0.05, rawDt) * this.speedScale;
     this.furnace.update(dt);
+    if (this.stageShiftBannerTimer > 0) {
+      this.stageShiftBannerTimer = Math.max(0, this.stageShiftBannerTimer - dt);
+    }
+    if (this.guardianSlashCd > 0) {
+      this.guardianSlashCd = Math.max(0, this.guardianSlashCd - dt);
+    }
+    if (this.guardianSlashAnim > 0) {
+      this.guardianSlashAnim = Math.max(0, this.guardianSlashAnim - dt);
+    }
+    for (const p of this.props) {
+      if (p.hitFlash > 0) p.hitFlash = Math.max(0, p.hitFlash - dt);
+    }
+
+    // 云辇巡天阵：丹炉沿防线平滑往返巡游
+    if (this.currentFormation.isPatrolling && this.activeCoreXs.length === 1) {
+      this.activeCoreXs[0] = 0.5 + Math.sin(this.waveElapsedSec * 0.65) * 0.28;
+    }
+
+    // 根据丹炉危急程度实时切换急促战鼓警报 BGM
+    const hpLow = this.furnace.hp / Math.max(1, this.furnace.maxHp) < 0.32;
+    this.sound.setBgmMode(
+      hpLow || this.isWaveEnraged
+        ? 'battle_crisis'
+        : this.isBossWave
+          ? 'battle_boss'
+          : 'battle_normal'
+    );
     if (this.wallBarrierTimer > 0) {
       this.wallBarrierTimer = Math.max(0, this.wallBarrierTimer - dt);
     }
@@ -1350,51 +1535,81 @@ export class BattleSession {
       }
     }
 
-    if (this.spawnQueue.length > 0) {
+    // 小队集群刷怪（控制同屏上限 <= 40 稳保 60FPS，同时呈现黑压压妖潮压境爽感！）
+    if (this.spawnQueue.length > 0 && this.enemies.length < 40) {
       this.spawnTimer -= dt;
       if (this.spawnTimer <= 0) {
         this.spawnTimer = this.spawnInterval;
-        const entry = this.spawnQueue.shift()!;
-        const lane = entry.trait === 'boss' ? 1 : this.rng.nextInt(0, 2);
-        const laneX =
-          entry.trait === 'boss'
-            ? 0.5
-            : 0.2 + lane * 0.3 + (this.rng.next() - 0.5) * 0.08;
-        this.enemies.push({
-          id: `e_${entitySeq++}`,
-          faction: 'enemy',
-          name: entry.name,
-          hanzi: entry.hanzi,
-          element: entry.element,
-          trait: entry.trait,
-          bossRank: entry.bossRank,
-          bossSpriteKey: entry.bossSpriteKey,
-          abilityTag: entry.abilityTag,
-          lane,
-          x: Math.max(0.1, Math.min(0.9, laneX)),
-          y: 0.06,
-          hp: entry.baseHp,
-          maxHp: entry.baseHp,
-          speed: entry.speed,
-          armor: entry.armor,
-          dodgeRate: entry.dodgeRate,
-          regenPerSec: entry.regenPerSec,
-          bounty: entry.bounty,
-          radius: entry.radius,
-          slowTimer: 0,
-          slowRatio: 0,
-          freezeTimer: 0,
-          burnTimer: 0,
-          burnDps: 0,
-          hitFlashTimer: 0,
-          knockbackVel: 0,
-          aegisShield: 0,
-          aegisMaxShield: entry.trait === 'boss' && this.wave >= 51 ? Math.round(entry.baseHp * 0.12) : 0,
-          aegisCooldown: entry.trait === 'boss' && this.wave >= 51 ? 8 : 999,
-          chargeTimer: 0,
-          chargeDuration: 2.0,
-          chargeCooldown: entry.trait === 'boss' && this.wave >= 301 ? 13 : 999
-        });
+        const burst =
+          this.spawnQueue[0].trait !== 'boss' &&
+          this.spawnQueue.length >= 2 &&
+          this.enemies.length < 34
+            ? 2
+            : 1;
+        for (let b = 0; b < burst && this.spawnQueue.length > 0; b++) {
+          const entry = this.spawnQueue.shift()!;
+          if (entry.trait !== 'boss' && b > 0 && this.spawnQueue[0]?.trait === 'boss') {
+            break;
+          }
+          const coreCount = this.activeCoreXs.length;
+          const targetCoreIdx = coreCount > 1 ? (entitySeq % coreCount) : 0;
+          const isSideFlanker =
+            entry.trait !== 'boss' &&
+            this.currentFormation.hasSideFlankers &&
+            this.rng.next() < 0.26;
+          const lane = entry.trait === 'boss' ? 1 : this.rng.nextInt(0, 2);
+          let sx =
+            entry.trait === 'boss'
+              ? this.activeCoreXs[0]
+              : 0.16 + lane * 0.34 + (this.rng.next() - 0.5) * 0.12 + (b === 1 ? 0.05 : 0);
+          let sy = 0.06 + (b === 1 ? 0.025 : 0);
+          if (isSideFlanker) {
+            sx = this.rng.next() < 0.5 ? 0.06 : 0.94;
+            sy = 0.32 + this.rng.next() * 0.22;
+          }
+          this.enemies.push({
+            id: `e_${entitySeq++}`,
+            faction: 'enemy',
+            name: entry.name,
+            hanzi: entry.hanzi,
+            element: entry.element,
+            trait: entry.trait,
+            bossRank: entry.bossRank,
+            bossSpriteKey: entry.bossSpriteKey,
+            mobSpriteKey:
+              entry.trait === 'boss'
+                ? undefined
+                : resolveMobSpriteKey(entry.trait, entry.element, entry.hanzi, this.wave),
+            abilityTag: entry.abilityTag,
+            lane,
+            x: Math.max(0.06, Math.min(0.94, sx)),
+            y: sy,
+            vxDir: 0,
+            targetCoreIdx,
+            isSideFlanker,
+            hp: entry.baseHp,
+            maxHp: entry.baseHp,
+            speed: entry.speed,
+            armor: entry.armor,
+            dodgeRate: entry.dodgeRate,
+            regenPerSec: entry.regenPerSec,
+            bounty: entry.bounty,
+            radius: entry.radius,
+            slowTimer: 0,
+            slowRatio: 0,
+            freezeTimer: 0,
+            burnTimer: 0,
+            burnDps: 0,
+            hitFlashTimer: 0,
+            knockbackVel: 0,
+            aegisShield: 0,
+            aegisMaxShield: entry.trait === 'boss' && this.wave >= 51 ? Math.round(entry.baseHp * 0.12) : 0,
+            aegisCooldown: entry.trait === 'boss' && this.wave >= 51 ? 8 : 999,
+            chargeTimer: 0,
+            chargeDuration: 2.0,
+            chargeCooldown: entry.trait === 'boss' && this.wave >= 301 ? 13 : 999
+          });
+        }
       }
     }
 
@@ -1469,6 +1684,9 @@ export class BattleSession {
       if (tile.mergeAnimTimer > 0) {
         tile.mergeAnimTimer = Math.max(0, tile.mergeAnimTimer - dt);
       }
+      if ((tile.recoilTimer ?? 0) > 0) {
+        tile.recoilTimer = Math.max(0, (tile.recoilTimer ?? 0) - dt);
+      }
       if ((tile.sealedTimer ?? 0) > 0) {
         tile.sealedTimer = Math.max(0, (tile.sealedTimer ?? 0) - dt);
         continue;
@@ -1508,8 +1726,16 @@ export class BattleSession {
         tile.attackCooldown -= dt * (1 + buffs.atkSpeedBonus);
         if (tile.attackCooldown <= 0) {
           tile.attackCooldown = cfg.atkInterval;
+          tile.recoilTimer = 0.15;
+          tile.recoilAngle = -Math.PI / 2;
           const shieldAmt = (tile.charKey === 'fusion_lian' ? 22 : 12) * tierStyle.powerMult;
           this.furnace.addShield(shieldAmt);
+          // 同步修复加固场上的【天罡拒马桩】
+          for (const pr of this.props) {
+            if (pr.kind === 'barricade' && pr.hp < pr.maxHp) {
+              pr.hp = Math.min(pr.maxHp, pr.hp + shieldAmt * 1.4);
+            }
+          }
           if (tile.charKey === 'fusion_lian') {
             for (const e of this.enemies) {
               if (e.y > 0.58) {
@@ -1526,7 +1752,11 @@ export class BattleSession {
 
       const liuyunSpeedBonus = this.isTalentsFrozen() ? 0 : this.save.data.talents.liuyun * 0.012;
       const temperSpeedBonus = this.temperLevel * 0.025;
-      // 红队保险栓：地脉阵眼 + 五行3/5共鸣 + 剑域仙法 + 阵字统一进入加法池，并硬封顶 3.8× 攻速！
+      // v5.0 近卫列加成：守护当前丹炉所在侧列的棋盘格额外获 +20% 攻速！
+      const vanguardSpeed = this.currentFormation.vanguardCols.includes(cell.col) ? 0.2 : 0;
+      const biomeElemMult =
+        this.currentBiome.favoredElement === cfg.element ? 1 + this.currentBiome.elemDmgBonus : 1.0;
+      // 红队保险栓：地脉阵眼 + 五行3/5共鸣 + 剑域仙法 + 近卫列 + 阵字统一进入加法池，并硬封顶 3.8× 攻速！
       const veinSpeed = cell.veinBuff === 'speed' ? 0.25 : 0;
       const veinDmgMult = cell.veinBuff === 'power' ? 1.25 : 1.0;
       const veinCritBonus = cell.veinBuff === 'crit' ? 0.35 : 0;
@@ -1538,6 +1768,7 @@ export class BattleSession {
         tile.blessSpeedBonus +
         liuyunSpeedBonus +
         temperSpeedBonus +
+        vanguardSpeed +
         veinSpeed +
         this.elementResonance.atkSpeedBonus +
         (this.domainBuffTimer > 0 ? this.domainSpeedBonus : 0);
@@ -1559,7 +1790,7 @@ export class BattleSession {
         this.fireTileAttack(
           cell,
           tile,
-          Math.round(finalAtk * veinDmgMult * domainDmgMult),
+          Math.round(finalAtk * veinDmgMult * domainDmgMult * biomeElemMult),
           Math.min(0.95, critRate + this.elementResonance.critRateBonus),
           critMult + veinCritBonus,
           Math.min(0.95, armorPen + this.elementResonance.armorPenBonus),
@@ -1581,9 +1812,17 @@ export class BattleSession {
     if (this.enemies.length === 0) return;
 
     const cfg = ALL_CHARS_MAP[tile.charKey]!;
+    // 优先集火离我方任一护宗丹炉最近的危急妖兽
     const frontTarget = [...this.enemies].sort((a, b) => b.y - a.y)[0];
     const startX = 0.12 + (cell.col / 4) * 0.76;
     const startY = 0.98;
+    // v5.0 记录棋盘玉字朝目标开火弹射微动作 + 节流打击音效
+    tile.recoilTimer = 0.16;
+    tile.recoilAngle = Math.atan2(frontTarget.y - startY, frontTarget.x - startX);
+    if (cfg.element === 'thunder') this.sound.playCombatSfx('thunder');
+    else if (cfg.element === 'fire') this.sound.playCombatSfx('fire');
+    else if (cfg.element === 'ice') this.sound.playCombatSfx('ice');
+    else this.sound.playCombatSfx('sword');
 
     if (
       tile.charKey === 'lei' ||
@@ -1962,6 +2201,16 @@ export class BattleSession {
         continue;
       }
 
+      // 火/雷弹道擦中【赤阳丹火桶】直接引爆清场！
+      if (p.element === 'fire' || p.element === 'thunder') {
+        const hitBarrel = this.props.find(
+          (pr) => pr.kind === 'fire_barrel' && !pr.exploded && Math.hypot(pr.x - p.x, pr.y - p.y) <= 0.085
+        );
+        if (hitBarrel) {
+          this.detonateFireBarrel(hitBarrel.id);
+        }
+      }
+
       for (const e of this.enemies) {
         if (p.hitIds.includes(e.id)) continue;
         const dist = Math.hypot(e.x - p.x, e.y - p.y);
@@ -2253,12 +2502,94 @@ export class BattleSession {
         continue;
       }
 
-      const reachedFurnace = this.pathStrategy.advanceEnemy(
-        e,
-        dt * enrageSpeedMult,
-        blockedByWall
-      );
+      // v5.0 检测【天罡困妖拒马桩】物理阻挡与荆棘反伤
+      let blockedByBarricade = false;
+      if (!this.isWaveEnraged && e.freezeTimer <= 0) {
+        for (const bar of this.props) {
+          if (bar.kind === 'barricade' && bar.hp > 0 && Math.hypot(e.x - bar.x, e.y - bar.y) <= 0.1) {
+            blockedByBarricade = true;
+            bar.hp -= (e.trait === 'boss' ? 48 : 16) * dt;
+            bar.hitFlash = 0.08;
+            const hasShieldTile = this.board.cells.some(
+              (c) => c.tile && (c.tile.charKey === 'dun' || c.tile.charKey === 'fusion_lian')
+            );
+            if (hasShieldTile) {
+              e.hp -= (18 + this.wave * 4) * dt;
+            }
+            if (bar.hp <= 0) {
+              this.sound.playCombatSfx('melee_clash');
+              this.visualEvents.push({
+                kind: 'float_text',
+                x: bar.x,
+                y: bar.y - 0.03,
+                text: '拒马桩碎裂!',
+                color: '#B45309'
+              });
+            }
+            break;
+          }
+        }
+        this.props = this.props.filter((pr) => pr.kind !== 'barricade' || pr.hp > 0);
+      }
+
+      // 朝当前锁定的动态丹炉阵位收拢冲锋（支持左崖/右桥/双生炉/云辇巡游/侧翼山谷包抄！）
+      const targetCoreX =
+        this.activeCoreXs[Math.min(this.activeCoreXs.length - 1, e.targetCoreIdx ?? 0)] ?? 0.5;
+      if (!blockedByBarricade && e.freezeTimer <= 0) {
+        const dx = targetCoreX - e.x;
+        const steerSpeed = e.isSideFlanker ? e.speed * 1.15 : Math.min(0.18, Math.abs(dx) * 0.85 + 0.02);
+        if (Math.abs(dx) > 0.01) {
+          const stepX = Math.sign(dx) * Math.min(Math.abs(dx), steerSpeed * dt * enrageSpeedMult);
+          e.x += stepX;
+          e.vxDir = stepX;
+        }
+      }
+
+      const reachedFurnace = blockedByBarricade
+        ? false
+        : this.pathStrategy.advanceEnemy(e, dt * enrageSpeedMult, blockedByWall);
+
+      // v5.0 炉前【本命护法灵将】（对标赵云贴身护阿斗）：妖兽逼近丹炉警戒圈时自动拔剑横扫震退！
+      if (!reachedFurnace && e.y >= 0.81 && this.guardianSlashCd <= 0) {
+        const guardCell = this.getBestGuardianCell();
+        if (guardCell?.tile) {
+          const nearAnyCore = this.activeCoreXs.some((cx) => Math.hypot(e.x - cx, e.y - 0.92) <= 0.22);
+          if (nearAnyCore) {
+            this.guardianSlashCd = 3.6;
+            this.guardianSlashAnim = 0.35;
+            this.sound.playCombatSfx('melee_clash');
+            const gStats = this.getTileLiveStats(guardCell);
+            const sweepDmg = (gStats?.finalAtk ?? 45) * 2.2;
+            const guardCfg = ALL_CHARS_MAP[guardCell.tile.charKey];
+            for (const other of this.enemies) {
+              if (this.activeCoreXs.some((cx) => Math.hypot(other.x - cx, other.y - 0.92) <= 0.26)) {
+                this.damageEnemy(other, sweepDmg, guardCfg?.element ?? 'metal', true, 0.35, true);
+                if (other.trait !== 'boss' && !this.isWaveEnraged) {
+                  other.knockbackVel = Math.max(other.knockbackVel, 0.28);
+                }
+              }
+            }
+            this.visualEvents.push({
+              kind: 'explosion',
+              x: targetCoreX,
+              y: 0.88,
+              radius: 0.22,
+              color: '#D97706'
+            });
+            this.visualEvents.push({
+              kind: 'float_text',
+              x: targetCoreX,
+              y: 0.82,
+              text: `⚔护法【${guardCfg?.hanzi ?? '剑'}】横扫救主！`,
+              color: '#D97706'
+            });
+          }
+        }
+      }
+
       if (reachedFurnace) {
+        this.waveTookFurnaceHit = true;
+        this.sound.playCombatSfx('furnace_hit');
         const frontShieldTiles = this.board.cells.filter(
           (c) =>
             c.isFrontRow &&
@@ -2317,6 +2648,7 @@ export class BattleSession {
   }
 
   private onEnemyKilled(e: EnemyUnit): void {
+    this.sound.playCombatSfx('mob_kill');
     const julingBountyMult = this.isTalentsFrozen()
       ? 1.0
       : 1 + this.save.data.talents.juling * 0.015;
@@ -2371,6 +2703,7 @@ export class BattleSession {
           element: e.element,
           trait: 'mini_split',
           bossRank: 'none',
+          mobSpriteKey: 'mob_gu_slime',
           lane: e.lane,
           x: Math.max(0.08, Math.min(0.92, e.x + offset)),
           y: Math.max(0.04, e.y - 0.03),
@@ -2441,6 +2774,21 @@ export class BattleSession {
 
   private onWaveCleared(): void {
     const clearedWave = this.wave;
+    this.sound.playCombatSfx('victory');
+
+    // v5.0 对标《赵云与阿斗》满血护阿斗奖励：每 10 关镇关战若丹炉未损分毫，额外爆【无伤护道金箱】！
+    if (clearedWave % 10 === 0 && !this.waveTookFurnaceHit) {
+      this.shovelCount += 1;
+      const bonusStones = 85 + Math.min(260, clearedWave * 3);
+      this.spiritStones += bonusStones;
+      this.visualEvents.push({
+        kind: 'furnace_nova',
+        x: this.activeCoreXs[0] ?? 0.5,
+        y: 0.76,
+        text: `🏆无伤护炉金箱！赐灵铲×1 + ${bonusStones}灵石`,
+        color: '#D97706'
+      });
+    }
 
     // 周天护山阵道基：每过一关按最大血量百分比回复丹炉生命（完美适配 1500 关高血量！）
     const zhoutianLv = this.isTalentsFrozen() ? 0 : this.save.data.talents.zhoutian;
@@ -2537,6 +2885,7 @@ export class BattleSession {
     this.runEnded = true;
     this.victory = victory;
     this.endSummaryText = reason;
+    this.sound.setBgmMode('home');
     this.earnedCultivation = this.save.recordRunEnd(this.wave, this.mode);
 
     const almost = getAlmostLitIdioms(this.board.cells);

@@ -23,15 +23,23 @@ import {
   SpellEvolutionStage,
   SpellId
 } from '../data/spells';
+import {
+  getStageBiome,
+  getTaihuangTopology,
+  samplePolylinePath,
+  StageBiomeConfig,
+  TaihuangMapTopology
+} from '../data/stageMaps';
 import { getRealmStage } from '../data/talents';
 import { applyArmorDamage, getWaveDefinition, WaveEnemyEntry } from '../data/waves';
+import { resolveMobSpriteKey } from '../render/AssetLoader';
 import { VisualEvent } from './BattleSession';
 import { FurnaceSystem } from './FurnaceSystem';
 import { createTileUid } from './GridBoard';
 import { buildSmartBrushChoices, HanziMergeRule } from './MergeSystem';
 import { SeededRng } from './rng';
 import { SaveSystem } from './SaveSystem';
-import { BoardCell, BossRank, BossSpriteKey, ElementType, IdiomConfig, TileInstance } from './types';
+import { BoardCell, BossRank, BossSpriteKey, ElementType, IdiomConfig, MobSpriteKey, TileInstance } from './types';
 
 /**
  * 九曲盘山古道 8 个关键折点（归一化战场坐标 0..1）：
@@ -108,11 +116,15 @@ export interface PathMonster {
   isBoss: boolean;
   bossRank: BossRank;
   bossSprite?: BossSpriteKey;
+  mobSpriteKey?: MobSpriteKey;
   bossSpecial: BossSpecialKind;
   specialTimer: number;
   splitTriggered: boolean;
   abilityTag: string;
 
+  pathIdx: number; // v5.0 所属路线索引（支持双魔渊夹击或双龙分流守双门！）
+  dirX: number; // 实时水平朝向，用于怪物立绘左右翻转
+  isFlying: boolean; // 御风冥蝠低空飞掠特性（无视普通地面近战阻挡，逼迫配置远程防空！）
   dist: number; // 0 (魔渊起点) -> 1.0 (撞击护宗山门终点！)
   x: number;
   y: number;
@@ -243,6 +255,15 @@ export class TaihuangSession {
   public wavePreviewElement: ElementType = 'metal';
   public elementResonance: ElementResonanceBonus = computeElementResonances([]);
 
+  // v5.0 1~1500 关每 10 关切换地图拓扑 + 每 30 关切换秘境地貌 + 弯道【断龙落石闸】机关
+  public currentTopology: TaihuangMapTopology = getTaihuangTopology(1);
+  public currentBiome: StageBiomeConfig = getStageBiome(1);
+  public trapCooldown = 0;
+  public readonly trapMaxCd = 16;
+  public stageShiftBannerTimer = 0;
+  public stageShiftBannerText = '';
+  private spawnPathCursor = 0;
+
   startRun(startStageOverride?: number): void {
     const startStage = Math.max(
       1,
@@ -260,36 +281,38 @@ export class TaihuangSession {
     this.domainSpeedBonus = 0;
     this.domainDmgBonus = 0;
     this.shovelCount = 1;
+    this.trapCooldown = 0;
+    this.stageShiftBannerTimer = 0;
+    this.spawnPathCursor = 0;
 
     const tal = this.save.data.talents;
     const realm = getRealmStage(this.save.data.realmIndex);
     const preBuffs = this.save.consumePreRunShopBuffs();
 
-    // 初始化 3 行 × 6 列 = 18 座盘山道夹角灵脉阵台（初始解锁 14 座，剩余 4 座随过关免费解封或花灵石提前开）
-    const rowYs = [0.215, 0.485, 0.760];
-    this.pads = [];
-    for (let r = 0; r < 3; r++) {
-      for (let c = 0; c < 6; c++) {
-        const idx = r * 6 + c;
-        const lockedInit =
-          !preBuffs.hasUnlockGrid &&
-          ((r === 0 && c === 0) || (r === 0 && c === 5) || (r === 2 && c === 0) || (r === 2 && c === 5));
-        this.pads.push({
-          index: idx,
-          row: r,
-          col: c,
-          x: 0.16 + (c / 5) * 0.68,
-          y: rowYs[r],
-          unlocked: !lockedInit,
-          isChokepoint: c === 0 || c === 1 || c === 4 || c === 5,
-          isHighland: c === 2 || c === 3,
-          tile: null,
-          castAnimTimer: 0,
-          slowDebuffTimer: 0,
-          stunDebuffTimer: 0
-        });
-      }
+    this.currentTopology = getTaihuangTopology(startStage);
+    this.currentBiome = getStageBiome(startStage);
+
+    // v5.0 第 1 关仅解锁 6 座核心关隘石台（还原《赵云与阿斗》谨慎扩建防线乐趣！高关起跳自动按关数补开）
+    const extraUnlocks = startStage > 1 ? Math.min(12, Math.floor((startStage - 1) / 4)) : 0;
+    const initSet = new Set<number>(this.currentTopology.initialUnlockedIndices);
+    for (let idx = 0; idx < 18 && initSet.size < 6 + extraUnlocks; idx++) {
+      initSet.add(idx);
     }
+
+    this.pads = this.currentTopology.pads.map((bp, idx) => ({
+      index: idx,
+      row: Math.floor(idx / 6),
+      col: idx % 6,
+      x: bp.x,
+      y: bp.y,
+      unlocked: preBuffs.hasUnlockGrid || initSet.has(idx),
+      isChokepoint: bp.isChokepoint,
+      isHighland: bp.isHighland,
+      tile: null,
+      castAnimTimer: 0,
+      slowDebuffTimer: 0,
+      stunDebuffTimer: 0
+    }));
 
     const maxGateHp = Math.round(
       (110 + tal.hulu * 20 + realm.hpBonusFlat) * (1 + tal.hulu * 0.025)
@@ -300,7 +323,9 @@ export class TaihuangSession {
     }
 
     const stageBonusSpirit = startStage > 1 ? Math.min(5200, (startStage - 1) * 14) : 0;
-    this.spiritStones = 140 + tal.juling * 15 + tal.ziqi * 15 + stageBonusSpirit;
+    // 第 1 关开局灵石收紧为 82（可抽 3~4 次，配合杀怪赏金与落石剑闸步步为营）
+    this.spiritStones =
+      (startStage > 1 ? 130 : 82) + tal.juling * 12 + tal.ziqi * 12 + stageBonusSpirit;
     this.drawCount = 0;
     this.meltProgress = 0;
     this.brushCount = 1 + Math.floor(tal.danhuo / 10) + preBuffs.extraBrushes;
@@ -330,27 +355,24 @@ export class TaihuangSession {
     this.earnedCultivation = 0;
     this.welfareBonusClaimed = false;
 
-    // 高关续战自动解锁更多阵台并按关数赐予匹配品阶的核心护阵字块，彻底杜绝高关退出重进永久自锁！
-    if (startStage >= 20) {
-      for (const p of this.pads) {
-        if (!p.unlocked && (startStage >= 60 || p.index < 14)) {
-          p.unlocked = true;
-        }
-      }
-    }
+    const unlockedPads = this.pads.filter((p) => p.unlocked);
     const initTier = startStage <= 15 ? 1 : Math.min(8, 1 + Math.floor(startStage / 95) + (startStage >= 30 ? 1 : 0));
-    this.spawnTileOnPad(this.pads[4], startStage >= 60 ? 'fusion_zhu' : 'jian', initTier);
-    this.spawnTileOnPad(this.pads[3], startStage >= 60 ? 'fusion_jie' : 'lei', initTier);
-    if (startStage >= 30) {
-      this.spawnTileOnPad(this.pads[10], 'huo', Math.max(2, initTier - 1));
+    if (unlockedPads[0]) {
+      this.spawnTileOnPad(unlockedPads[0], startStage >= 60 ? 'fusion_zhu' : 'jian', initTier);
     }
-    if (startStage >= 100) {
-      this.spawnTileOnPad(this.pads[9], 'zhen', Math.max(2, initTier - 1));
+    if (unlockedPads[1]) {
+      this.spawnTileOnPad(unlockedPads[1], startStage >= 60 ? 'fusion_jie' : 'lei', initTier);
     }
-    if (preBuffs.hasDaoSeed) {
-      this.spawnTileOnPad(this.pads[8], 'wildcard_dao', 3);
+    if (startStage >= 30 && unlockedPads[2]) {
+      this.spawnTileOnPad(unlockedPads[2], 'huo', Math.max(2, initTier - 1));
     }
-    this.inspectedPad = this.pads[4];
+    if (startStage >= 100 && unlockedPads[3]) {
+      this.spawnTileOnPad(unlockedPads[3], 'zhen', Math.max(2, initTier - 1));
+    }
+    if (preBuffs.hasDaoSeed && unlockedPads[4]) {
+      this.spawnTileOnPad(unlockedPads[4], 'wildcard_dao', 3);
+    }
+    this.inspectedPad = null;
     this.refreshIdioms();
 
     this.setupStage(startStage);
@@ -880,10 +902,65 @@ export class TaihuangSession {
     this.settleAndEnd(this.stagesClearedThisRun > 0, `成功镇守至太荒第 ${this.stage} 关，凯旋归宗！`);
   }
 
+  /** v5.0 触发弯道【断龙落石闸】机关：对所有咽喉陷阱点降下滚木巨剑，轰飞怪群并眩晕 1.6 秒！ */
+  castRockfallTrap(): boolean {
+    if (this.ended || this.trapCooldown > 0 || this.monsters.length === 0) return false;
+    this.trapCooldown = this.trapMaxCd;
+    this.sound.playCombatSfx('trap_boom');
+
+    let hitCount = 0;
+    for (const [tx, ty] of this.currentTopology.trapPoints) {
+      this.spellFx.push({
+        kind: 'shockwave',
+        x: tx,
+        y: ty,
+        tx,
+        ty,
+        radius: 0.23,
+        color: '#B45309',
+        life: 0.42,
+        maxLife: 0.42
+      });
+      this.visualEvents.push({
+        kind: 'explosion',
+        x: tx,
+        y: ty,
+        radius: 0.22,
+        color: '#D97706'
+      });
+
+      for (let i = this.monsters.length - 1; i >= 0; i--) {
+        const m = this.monsters[i];
+        if (Math.hypot(m.x - tx, m.y - ty) <= 0.23) {
+          hitCount++;
+          const pctDmg = m.maxHp * (m.isBoss ? 0.1 : 0.38);
+          const flatDmg = 115 + this.stage * 32;
+          m.hp -= Math.round(pctDmg + flatDmg);
+          m.stunTimer = Math.max(m.stunTimer, m.isBoss ? 1.1 : 1.7);
+          m.hitFlash = 0.14;
+          if (m.hp <= 0) {
+            this.handleMonsterKilled(i);
+          }
+        }
+      }
+    }
+
+    const [fx0, fy0] = this.currentTopology.trapPoints[0] ?? [0.5, 0.5];
+    this.visualEvents.push({
+      kind: 'float_text',
+      x: fx0,
+      y: fy0 - 0.04,
+      text: hitCount > 0 ? `🪨断龙剑闸轰杀 ${hitCount} 妖!` : '🪨断龙剑闸落下!',
+      color: '#D97706'
+    });
+    return true;
+  }
+
   private settleAndEnd(won: boolean, reason: string): void {
     this.ended = true;
     this.victory = won;
     this.summaryText = reason;
+    this.sound.setBgmMode('home');
     const effectiveReached = Math.max(1, this.stagesClearedThisRun > 0 ? this.stage - 1 : Math.max(1, this.stage - 1));
     const runScoreWave = Math.max(1, this.stagesClearedThisRun * 3 + Math.floor(effectiveReached * 0.45));
     if (effectiveReached >= this.save.data.taihuangStage && this.stagesClearedThisRun > 0) {
@@ -899,22 +976,52 @@ export class TaihuangSession {
     this.sound.playUltimateChord();
   }
 
-  /** 配置第 1 ~ 1500 关三纪元妖潮与五灵词缀妖王 */
+  /** 配置第 1 ~ 1500 关三纪元妖潮、每 10 关路线图谱无损随迁与每 30 关大秘境地貌 */
   setupStage(stageNum: number): void {
+    const prevTopoId = this.currentTopology?.id;
+    const prevBiomeId = this.currentBiome?.id;
     this.stage = Math.max(1, Math.min(1500, stageNum));
     this.waveElapsedSec = 0;
     this.isWaveEnraged = false;
+
+    const nextTopo = getTaihuangTopology(this.stage);
+    const nextBiome = getStageBiome(this.stage);
+    this.currentTopology = nextTopo;
+    this.currentBiome = nextBiome;
+    this.sound.setBiomeMusicalShift(nextBiome.chapterIndex);
+
+    // 若跨越 10 关切换了新地图拓扑 -> 18 座阵台上的现有修士金光无损自动随迁至新山势坐标！
+    if (this.stagesClearedThisRun > 0 && (nextTopo.id !== prevTopoId || nextBiome.id !== prevBiomeId)) {
+      this.pads.forEach((p, idx) => {
+        const bp = nextTopo.pads[idx];
+        if (bp) {
+          p.x = bp.x;
+          p.y = bp.y;
+          p.isChokepoint = bp.isChokepoint;
+          p.isHighland = bp.isHighland;
+          if (p.tile) p.tile.mergeAnimTimer = 0.4;
+        }
+      });
+      this.stageShiftBannerTimer = 3.5;
+      this.stageShiftBannerText = `换界移阵【${nextBiome.name} · ${nextTopo.name}】修士已无损随迁！`;
+    }
+
     const diff = this.save.getActiveDifficultyConfig();
     const def = getWaveDefinition(this.stage);
     this.isBossStage = def.isBossWave;
-    this.waveElementHint = def.waveElementHint;
+    this.waveElementHint = `${def.waveElementHint} · [${nextTopo.name}]`;
     this.bossWarningText = '';
-    // v4.2 开波 2 秒路线光带预告
-    this.wavePreviewTimer = 2.0;
+    this.sound.setBgmMode(def.isBossWave ? 'battle_boss' : 'battle_normal');
+    if (def.isBossWave) {
+      this.sound.playCombatSfx('boss_horn');
+    }
+
+    // 开波路线光带预告（换新地图时给足 2.6 秒整备缓冲期）
+    this.wavePreviewTimer = this.stageShiftBannerTimer > 0 ? 2.8 : 2.0;
     this.wavePreviewElement = def.groups[0]?.element ?? 'metal';
 
-    this.spawnInterval = Math.max(0.28, def.spawnInterval * 0.58);
-    this.spawnTimer = 0.4;
+    this.spawnInterval = Math.max(0.24, def.spawnInterval * 0.62);
+    this.spawnTimer = this.stageShiftBannerTimer > 0 ? 2.2 : 0.45;
     this.spawnQueue = [];
 
     for (const g of def.groups) {
@@ -957,8 +1064,9 @@ export class TaihuangSession {
         this.bossWarningText = customTag;
       }
 
-      const scaledCount = isBoss ? 1 : Math.min(34, Math.round(g.count * 1.4 + 4));
-      const hpMult = diff.enemyHpMult * (isBoss ? 1.05 : 0.85);
+      // v5.0 矫正太荒长路径血量系数（由过脆的 0.85x 提升至 1.35x），搭配小队成群涌出更有塔防压迫感！
+      const scaledCount = isBoss ? 1 : Math.min(44, Math.round(g.count * 1.15 + 2));
+      const hpMult = diff.enemyHpMult * (isBoss ? 1.25 : 1.35);
       for (let i = 0; i < scaledCount; i++) {
         this.spawnQueue.push({
           ...g,
@@ -1059,7 +1167,20 @@ export class TaihuangSession {
       }
     }
 
-    // 1. 魔渊起点按队列涌出妖潮 & v4.2 仙法冷却/路线预告衰减
+    // 1. 魔渊起点按队列涌出妖潮 & v5.0 落石剑闸冷却 / 动态战鼓切换
+    if (this.trapCooldown > 0) this.trapCooldown = Math.max(0, this.trapCooldown - dt);
+    if (this.stageShiftBannerTimer > 0) {
+      this.stageShiftBannerTimer = Math.max(0, this.stageShiftBannerTimer - dt);
+    }
+    const gateHpLow = this.furnace.hp / Math.max(1, this.furnace.maxHp) < 0.32;
+    this.sound.setBgmMode(
+      gateHpLow || this.isWaveEnraged
+        ? 'battle_crisis'
+        : this.isBossStage
+          ? 'battle_boss'
+          : 'battle_normal'
+    );
+
     if (this.spellGcdTimer > 0) this.spellGcdTimer = Math.max(0, this.spellGcdTimer - dt);
     if (this.wavePreviewTimer > 0) this.wavePreviewTimer = Math.max(0, this.wavePreviewTimer - dt);
     if (this.domainBuffTimer > 0) {
@@ -1074,51 +1195,73 @@ export class TaihuangSession {
         this.spellCooldowns[sp.id] = Math.max(0, this.spellCooldowns[sp.id] - dt);
       }
     }
-    if (this.spawnQueue.length > 0) {
+    if (this.spawnQueue.length > 0 && this.monsters.length < 40) {
       this.spawnTimer -= dt;
       if (this.spawnTimer <= 0) {
         this.spawnTimer = this.spawnInterval;
-        const entry = this.spawnQueue.shift()!;
-        const [sx, sy] = sampleTaihuangPath(0);
-        const isBoss = entry.trait === 'boss';
-        const baseSpd = isBoss ? 0.028 : entry.trait === 'fast' ? 0.058 : 0.041;
-        this.monsters.push({
-          id: `tm_${thMonsterSeq++}`,
-          name: entry.name,
-          hanzi: entry.hanzi,
-          element: entry.element,
-          isBoss,
-          bossRank: entry.bossRank,
-          bossSprite: entry.bossSpriteKey,
-          bossSpecial: entry.bossSpecial,
-          specialTimer: 6.5,
-          splitTriggered: false,
-          abilityTag: entry.abilityTag ?? '',
-          dist: 0,
-          x: sx,
-          y: sy,
-          hp: entry.baseHp,
-          maxHp: entry.baseHp,
-          speed: baseSpd,
-          armor: entry.armor,
-          dodgeRate: entry.dodgeRate,
-          regenPerSec:
-            entry.bossSpecial === 'blood_regen'
-              ? Math.round(entry.baseHp * 0.028)
-              : entry.regenPerSec,
-          bounty: Math.max(4, Math.round(entry.bounty * 0.85)),
-          gateDmgRatio: isBoss ? 0.65 : entry.trait === 'armored' ? 0.22 : 0.12,
-          blockedByPadIdx: null,
-          bossBlockTimer: 0,
-          brokenPadIds: [],
-          ccImmuneTimer: 0,
-          stunTimer: 0,
-          freezeTimer: 0,
-          slowTimer: 0,
-          burnTimer: 0,
-          burnDps: 0,
-          hitFlash: 0
-        });
+        const burst =
+          this.spawnQueue[0].trait !== 'boss' &&
+          this.spawnQueue.length >= 2 &&
+          this.monsters.length < 34
+            ? 2
+            : 1;
+        for (let b = 0; b < burst && this.spawnQueue.length > 0; b++) {
+          if (b > 0 && this.spawnQueue[0]?.trait === 'boss') break;
+          const entry = this.spawnQueue.shift()!;
+          const isBoss = entry.trait === 'boss';
+          const pathCount = this.currentTopology.paths.length;
+          const pathIdx = (this.spawnPathCursor++) % pathCount;
+          const initDist = b === 1 ? 0.018 : 0;
+          const sampled = samplePolylinePath(this.currentTopology.paths[pathIdx], initDist);
+          const mobKey = isBoss
+            ? undefined
+            : resolveMobSpriteKey(entry.trait, entry.element, entry.hanzi, this.stage);
+          const isFlying = !isBoss && mobKey === 'mob_bat' && this.stage >= 6;
+          const baseSpd =
+            (isBoss ? 0.032 : entry.trait === 'fast' ? 0.064 : 0.046) *
+            this.currentBiome.enemySpeedMult;
+          this.monsters.push({
+            id: `tm_${thMonsterSeq++}`,
+            name: entry.name,
+            hanzi: entry.hanzi,
+            element: entry.element,
+            isBoss,
+            bossRank: entry.bossRank,
+            bossSprite: entry.bossSpriteKey,
+            mobSpriteKey: mobKey,
+            bossSpecial: entry.bossSpecial,
+            specialTimer: 6.5,
+            splitTriggered: false,
+            abilityTag: entry.abilityTag ?? '',
+            pathIdx,
+            dirX: sampled.dirX,
+            isFlying,
+            dist: initDist,
+            x: sampled.x,
+            y: sampled.y,
+            hp: entry.baseHp,
+            maxHp: entry.baseHp,
+            speed: baseSpd,
+            armor: entry.armor,
+            dodgeRate: entry.dodgeRate * this.currentBiome.enemyDodgeMult,
+            regenPerSec:
+              entry.bossSpecial === 'blood_regen'
+                ? Math.round(entry.baseHp * 0.028)
+                : entry.regenPerSec,
+            bounty: Math.max(4, Math.round(entry.bounty * 0.85)),
+            gateDmgRatio: isBoss ? 0.65 : entry.trait === 'armored' ? 0.22 : 0.14,
+            blockedByPadIdx: null,
+            bossBlockTimer: 0,
+            brokenPadIds: [],
+            ccImmuneTimer: 0,
+            stunTimer: 0,
+            freezeTimer: 0,
+            slowTimer: 0,
+            burnTimer: 0,
+            burnDps: 0,
+            hitFlash: 0
+          });
+        }
       }
     }
 
@@ -1257,8 +1400,8 @@ export class TaihuangSession {
         }
       }
 
-      if (!this.isWaveEnraged && m.blockedByPadIdx === null) {
-        // 寻找沿途是否有尚有阻挡余量且未被该 Boss 震破过的近战修士接力拦截！
+      if (!this.isWaveEnraged && m.blockedByPadIdx === null && !m.isFlying) {
+        // 寻找沿途是否有尚有阻挡余量且未被该 Boss 震破过的近战修士接力拦截！（低空冥蝠无视地面普通阻挡）
         for (const pad of this.pads) {
           if (m.isBoss && m.brokenPadIds.includes(pad.index)) continue;
           const cap = this.getPadBlockCapacity(pad);
@@ -1280,11 +1423,19 @@ export class TaihuangSession {
         const clashFactor = m.blockedByPadIdx !== null && m.isBoss ? 0.25 : 1.0;
         const slowFactor = m.slowTimer > 0 && !this.isWaveEnraged ? 0.55 : 1.0;
         m.dist += m.speed * clashFactor * slowFactor * enrageSpeedMult * dt;
-        const [nx, ny] = sampleTaihuangPath(m.dist);
-        m.x = nx;
-        m.y = ny;
+        const pathPts =
+          this.currentTopology.paths[Math.min(this.currentTopology.paths.length - 1, m.pathIdx)] ??
+          this.currentTopology.paths[0];
+        const sampled = samplePolylinePath(pathPts, m.dist);
+        m.x = sampled.x;
+        m.y = sampled.y;
+        if (Math.abs(sampled.dirX) > 0.001) m.dirX = sampled.dirX;
 
         if (m.dist >= 1.0) {
+          this.sound.playCombatSfx('furnace_hit');
+          const [gx, gy] =
+            this.currentTopology.gates[Math.min(this.currentTopology.gates.length - 1, m.pathIdx)] ??
+            this.currentTopology.gates[0];
           // 妖兽撞击终点护宗山门丹炉（按山门最大血量百分比结算，高层绝不刮痧不死！）
           const dmg = Math.max(
             12,
@@ -1299,15 +1450,15 @@ export class TaihuangSession {
           const status = this.furnace.takeDamage(dmg);
           this.visualEvents.push({
             kind: 'explosion',
-            x: 0.15,
-            y: 0.9,
+            x: gx,
+            y: gy,
             radius: 0.16,
             color: '#C83E37'
           });
           this.visualEvents.push({
             kind: 'float_text',
-            x: 0.22,
-            y: 0.86,
+            x: gx,
+            y: Math.max(0.14, gy - 0.04),
             text: `山门受袭 -${dmg}!`,
             color: '#C83E37'
           });
@@ -1365,9 +1516,12 @@ export class TaihuangSession {
     // 半血妖狐瞬分 3 只极速魅影偷家！
     if (boss.bossSpecial === 'shadow_split' && !boss.splitTriggered && boss.hp <= boss.maxHp * 0.55) {
       boss.splitTriggered = true;
+      const bPath =
+        this.currentTopology.paths[Math.min(this.currentTopology.paths.length - 1, boss.pathIdx)] ??
+        this.currentTopology.paths[0];
       for (let k = 0; k < 3; k++) {
         const d = Math.min(0.95, boss.dist + 0.03 * (k + 1));
-        const [sx, sy] = sampleTaihuangPath(d);
+        const sp = samplePolylinePath(bPath, d);
         this.monsters.push({
           id: `tm_${thMonsterSeq++}`,
           name: '幻月狐影',
@@ -1375,13 +1529,17 @@ export class TaihuangSession {
           element: 'wind',
           isBoss: false,
           bossRank: 'none',
+          mobSpriteKey: 'mob_bat',
           bossSpecial: 'none',
           specialTimer: 99,
           splitTriggered: true,
           abilityTag: '极速分身',
+          pathIdx: boss.pathIdx,
+          dirX: sp.dirX,
+          isFlying: true,
           dist: d,
-          x: sx,
-          y: sy,
+          x: sp.x,
+          y: sp.y,
           hp: Math.round(boss.maxHp * 0.14),
           maxHp: Math.round(boss.maxHp * 0.14),
           speed: 0.072,
@@ -1530,14 +1688,15 @@ export class TaihuangSession {
       t.attackCooldown -= dt * effectiveSpeed;
       if (t.attackCooldown > 0) continue;
 
+      // v5.0 严格收紧太荒远程射程（由离谱隔山全图 0.48~0.80 矫正为真实相邻弯道射程 0.25~0.40，恢复塔防纵深排兵博弈！）
       const baseRange = isMelee
         ? pad.isChokepoint
-          ? 0.31
-          : 0.26
+          ? 0.25
+          : 0.21
         : cfg.kind === 'fusion' || t.charKey === 'xing' || t.charKey === 'long' || t.charKey === 'di'
-          ? 0.64
-          : 0.48;
-      const range = !isMelee && pad.isHighland ? baseRange * 1.25 : baseRange;
+          ? 0.33
+          : 0.25;
+      const range = !isMelee && pad.isHighland ? baseRange * 1.22 : baseRange;
 
       const inRange = this.monsters.filter(
         (m) => m.hp > 0 && Math.hypot(m.x - pad.x, m.y - pad.y) <= range
@@ -1546,6 +1705,11 @@ export class TaihuangSession {
 
       t.attackCooldown = Math.max(0.28, cfg.atkInterval);
       pad.castAnimTimer = 0.24;
+      if (isMelee) this.sound.playCombatSfx('melee_clash');
+      else if (cfg.element === 'thunder') this.sound.playCombatSfx('thunder');
+      else if (cfg.element === 'fire') this.sound.playCombatSfx('fire');
+      else if (cfg.element === 'ice') this.sound.playCombatSfx('ice');
+      else this.sound.playCombatSfx('sword');
 
       const suppressMult = 1 + this.getRealmSuppressionRatio();
       const domainDmgMult = this.domainBuffTimer > 0 ? 1 + this.domainDmgBonus : 1.0;
@@ -1711,9 +1875,12 @@ export class TaihuangSession {
             if (landed && !tgt.isBoss && !this.isWaveEnraged && tgt.ccImmuneTimer <= 0) {
               tgt.dist = Math.max(0, tgt.dist - 0.022);
               tgt.ccImmuneTimer = 1.2;
-              const [nx, ny] = sampleTaihuangPath(tgt.dist);
-              tgt.x = nx;
-              tgt.y = ny;
+              const tPath =
+                this.currentTopology.paths[Math.min(this.currentTopology.paths.length - 1, tgt.pathIdx)] ??
+                this.currentTopology.paths[0];
+              const sp = samplePolylinePath(tPath, tgt.dist);
+              tgt.x = sp.x;
+              tgt.y = sp.y;
             }
           }
           this.spellFx.push({
@@ -1840,6 +2007,7 @@ export class TaihuangSession {
 
   private handleMonsterKilled(idx: number): void {
     const m = this.monsters[idx];
+    this.sound.playCombatSfx('mob_kill');
     let bountyMult = 1 + this.save.data.talents.juling * 0.015;
     for (const p of this.pads) {
       if (p.tile && (p.tile.charKey === 'ju' || p.tile.charKey === 'fusion_xian')) {
@@ -1880,9 +2048,28 @@ export class TaihuangSession {
     } else {
       this.furnace.healByMaxRatio(0.05);
     }
+    this.sound.playCombatSfx('victory');
     this.spiritStones += 28 + Math.min(180, Math.floor(this.stage * 1.5));
     if (this.pads.some((p) => !p.unlocked) && this.stagesClearedThisRun % 2 === 0) {
       this.shovelCount += 1;
+    }
+    // 每 5 关赐【镇渊补给金匣】：随机升阶 1 座低阶阵台并送灵笔，建立短周期留存爽感！
+    if (this.stage % 5 === 0) {
+      this.brushCount = Math.min(12, this.brushCount + 1);
+      const lowPad = this.pads
+        .filter((p) => p.tile && p.tile.tier < MAX_TILE_TIER)
+        .sort((a, b) => a.tile!.tier - b.tile!.tier)[0];
+      if (lowPad?.tile) {
+        lowPad.tile.tier += 1;
+        lowPad.tile.mergeAnimTimer = 0.4;
+      }
+      this.visualEvents.push({
+        kind: 'float_text',
+        x: 0.5,
+        y: 0.36,
+        text: '🎁五关镇渊秘匣：赐灵笔×1 & 随机阵台直升1阶！',
+        color: '#D97706'
+      });
     }
     this.save.persist();
 

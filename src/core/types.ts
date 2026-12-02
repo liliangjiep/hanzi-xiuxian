@@ -49,6 +49,16 @@ export type BossSpriteKey =
   | 'boss_sword_emp'
   | 'boss_chaos1500';
 
+export type MobSpriteKey =
+  | 'mob_wolf'
+  | 'mob_bat'
+  | 'mob_armor_guard'
+  | 'mob_gu_slime'
+  | 'mob_flame_imp'
+  | 'mob_sword_puppet';
+
+export type PropSpriteKey = 'prop_fire_barrel' | 'prop_barricade';
+
 export type BossRank = 'none' | 'mini' | 'major50' | 'final100';
 
 export interface CharConfig {
@@ -104,6 +114,8 @@ export interface TileInstance {
   mergeAnimTimer: number;
   blessSpeedBonus: number;
   sealedTimer?: number; // 受仙界Boss【紫微堕仙剑帝】剑气封印短暂休眠计时
+  recoilTimer?: number; // v5.0 玉字开火瞬间蓄力弹射微动作计时
+  recoilAngle?: number; // v5.0 玉字朝目标弹射弧度
 }
 
 export type SpiritVeinKind = 'speed' | 'crit' | 'power';
@@ -137,10 +149,14 @@ export interface EnemyUnit {
   trait: EnemyTrait;
   bossRank: BossRank;
   bossSpriteKey?: BossSpriteKey;
+  mobSpriteKey?: MobSpriteKey;
   abilityTag?: string;
   lane: number;
   x: number;
   y: number;
+  vxDir?: number; // v5.0 实时水平移动朝向，用于妖兽左右翻转与步态颠簸
+  targetCoreIdx?: number; // v5.0 双生炉模式下锁定的目标丹炉索引 (0 或 1)
+  isSideFlanker?: boolean; // v5.0 长坂困阵从左右山谷横向包抄的奇兵
   hp: number;
   maxHp: number;
   speed: number;

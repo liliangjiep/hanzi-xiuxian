@@ -1,3 +1,5 @@
+import { ElementType, EnemyTrait, MobSpriteKey } from '../core/types';
+
 declare const wx: any;
 
 export type AssetKey =
@@ -20,6 +22,14 @@ export type AssetKey =
   | 'boss_kunpeng'
   | 'boss_sword_emp'
   | 'boss_chaos1500'
+  | 'mob_wolf'
+  | 'mob_bat'
+  | 'mob_armor_guard'
+  | 'mob_gu_slime'
+  | 'mob_flame_imp'
+  | 'mob_sword_puppet'
+  | 'prop_fire_barrel'
+  | 'prop_barricade'
   | 'unit_melee_guard'
   | 'unit_melee_blade'
   | 'unit_ranged_sword'
@@ -52,6 +62,14 @@ const ASSET_PATHS: Record<AssetKey, string> = {
   boss_kunpeng: 'assets/boss_kunpeng.png',
   boss_sword_emp: 'assets/boss_sword_emp.png',
   boss_chaos1500: 'assets/boss_chaos1500.png',
+  mob_wolf: 'assets/mob_wolf.png',
+  mob_bat: 'assets/mob_bat.png',
+  mob_armor_guard: 'assets/mob_armor_guard.png',
+  mob_gu_slime: 'assets/mob_gu_slime.png',
+  mob_flame_imp: 'assets/mob_flame_imp.png',
+  mob_sword_puppet: 'assets/mob_sword_puppet.png',
+  prop_fire_barrel: 'assets/prop_fire_barrel.png',
+  prop_barricade: 'assets/prop_barricade.png',
   unit_melee_guard: 'assets/unit_melee_guard.png',
   unit_melee_blade: 'assets/unit_melee_blade.png',
   unit_ranged_sword: 'assets/unit_ranged_sword.png',
@@ -106,6 +124,33 @@ export function getCharFigurineKey(charKey: string): AssetKey {
     default:
       return 'unit_summon_qilin';
   }
+}
+
+/**
+ * v5.0 将全模式常规/精英妖兽智能映射至 6 类水墨国风妖兽立绘模型（彻底淘汰简陋纯色圆圈！）
+ */
+export function resolveMobSpriteKey(
+  trait: EnemyTrait | string,
+  element: ElementType,
+  hanzi: string,
+  wave = 1
+): MobSpriteKey {
+  if (hanzi === '傀' || hanzi === '侍' || hanzi === '道' || (wave > 300 && element === 'metal')) {
+    return 'mob_sword_puppet';
+  }
+  if (trait === 'splitter' || trait === 'mini_split' || hanzi === '蛊' || hanzi === '孽') {
+    return 'mob_gu_slime';
+  }
+  if (trait === 'armored' || hanzi === '甲' || hanzi === '卫' || hanzi === '牛') {
+    return 'mob_armor_guard';
+  }
+  if (element === 'fire' || hanzi === '炎' || hanzi === '爆') {
+    return 'mob_flame_imp';
+  }
+  if (trait === 'fast' || hanzi === '魅' || hanzi === '影' || hanzi === '蝠') {
+    return 'mob_bat';
+  }
+  return 'mob_wolf';
 }
 
 export class AssetLoader {
