@@ -185,7 +185,7 @@ export class GridBoard {
 
     if (mergedPairs > 0) {
       this.undoBackup = {
-        expiresAt: performance.now() + BALANCE_CONSTANTS.AUTO_MERGE_UNDO_SEC * 1000,
+        expiresAt: Date.now() + BALANCE_CONSTANTS.AUTO_MERGE_UNDO_SEC * 1000,
         cellsClone: snapshotBefore
       };
     }
@@ -197,7 +197,7 @@ export class GridBoard {
     this.undoBackup = null;
   }
 
-  canUndoAutoMerge(nowMs = performance.now()): boolean {
+  canUndoAutoMerge(nowMs = Date.now()): boolean {
     if (!this.undoBackup) return false;
     if (nowMs > this.undoBackup.expiresAt) {
       this.undoBackup = null;

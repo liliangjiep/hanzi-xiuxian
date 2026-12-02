@@ -118,8 +118,12 @@ async function bootstrapWechat(): Promise<void> {
     const now = Date.now();
     const dt = Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000));
     lastTs = now;
-    app.update(dt);
-    app.render(ctx, logicalW, logicalH);
+    try {
+      app.update(dt);
+      app.render(ctx, logicalW, logicalH);
+    } catch (err) {
+      console.error('[HanziXiuxian] frame error:', err);
+    }
     raf(loop);
   }
   raf(loop);
