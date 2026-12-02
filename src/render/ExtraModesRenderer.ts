@@ -386,6 +386,8 @@ export class ExtraModesRenderer {
           this.showToast(`突破至【${getRealmStage(reqRealm).badge}】境即可解锁【${item.name}】！`);
         } else if (res === 'max_stack') {
           this.showToast('该法宝储物匣已达上限');
+        } else if (res === 'daily_limit') {
+          this.showToast('今日限购已满（每日限购 6 件，明日重置）');
         } else {
           this.showToast(`修为不足 ${item.costCultivation}，闯任意模式均可赚取修为`);
         }

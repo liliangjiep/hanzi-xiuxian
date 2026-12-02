@@ -199,6 +199,9 @@ export class GameAppRenderer {
     if (this.toastTimer > 0) {
       this.toastTimer = Math.max(0, this.toastTimer - dt);
     }
+    if (this.breakthroughFlashTimer > 0) {
+      this.breakthroughFlashTimer = Math.max(0, this.breakthroughFlashTimer - dt);
+    }
 
     if (this.screen === 'battle') {
       if (!this.inBattleGuideOpen) {
@@ -301,6 +304,23 @@ export class GameAppRenderer {
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText(this.toastText, w / 2, ty + 14, tw - 18);
+      ctx.restore();
+    }
+
+    // v4.2 渡劫破境天雷全屏金紫光效
+    if (this.breakthroughFlashTimer > 0) {
+      const alpha = Math.min(0.65, (this.breakthroughFlashTimer / 1.2) * 0.65);
+      ctx.save();
+      ctx.fillStyle = `rgba(245, 158, 11, ${alpha * 0.45})`;
+      ctx.fillRect(0, 0, w, h);
+      ctx.strokeStyle = `rgba(124, 58, 237, ${alpha})`;
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.moveTo(w * 0.52, 0);
+      ctx.lineTo(w * 0.44, h * 0.34);
+      ctx.lineTo(w * 0.56, h * 0.52);
+      ctx.lineTo(w * 0.48, h * 0.85);
+      ctx.stroke();
       ctx.restore();
     }
 
@@ -1673,12 +1693,12 @@ export class GameAppRenderer {
       }
     });
 
-    // 【升阶神石】移至丹炉左侧血条下方空位，彻底杜绝 375px 小屏压盖中央丹炉
+    // 【升阶神石】移至丹炉右上方空位（位于一键合凡正上方），彻底杜绝与中央丹炉、左下淬阵任何重叠！
     if (stoneCnt > 0 && !this.session.isTalentsFrozen()) {
-      const stW = 58;
+      const stW = autoBtnW;
       const stH = 22;
-      const stX = Math.max(12, cx - r - stW - 8);
-      const stY = cy + 6;
+      const stX = autoBtnX;
+      const stY = autoBtnY - stH - 4;
       drawRoundedRect(ctx, stX, stY, stW, stH, 7);
       ctx.fillStyle = '#D97706';
       ctx.fill();
@@ -1687,7 +1707,7 @@ export class GameAppRenderer {
       ctx.fillText(`神石×${stoneCnt}`, stX + stW / 2, stY + stH / 2);
       this.registerButton('btn_defense_ascend', stX, stY, stW, stH, () => {
         if (!this.session.useAscendStone()) {
-          this.showToast('当前棋盘已全满鸿蒙品，无可继续升阶字块');
+          this.showToast('本局神石已达上限或全盘已满鸿蒙品');
         }
       });
     }
@@ -2663,7 +2683,7 @@ export class GameAppRenderer {
     }
 
     const listTop = tabY + 37;
-    const bottomAreaH = 64;
+    const bottomAreaH = 64 + this.safeArea.bottom;
     const availH = h - listTop - bottomAreaH;
     const rowGap = 5;
     const rowH = Math.min(50, Math.floor((availH - 7 * rowGap) / 8));
@@ -2737,8 +2757,8 @@ export class GameAppRenderer {
       );
     });
 
-    // 底部双按钮：【立即冲对应榜单】 + 【传书炫耀榜位】
-    const btnY = h - 56;
+    // 底部双按钮：【立即冲对应榜单】 + 【分享战绩】（严格避开 iOS Home 条安全区）
+    const btnY = h - 56 - this.safeArea.bottom;
     const halfW = (w - 38) / 2;
     const goTitle =
       this.rankTab === 'taihuang'
@@ -2804,16 +2824,17 @@ export class GameAppRenderer {
     }
 
     ctx.save();
-    const headerTop = Math.max(0, this.safeArea.top > 0 ? Math.min(this.safeArea.top, 26) : 0);
+    const backY = Math.max(14, Math.min(46, this.safeArea.top > 0 ? this.safeArea.top + 4 : 14));
+    const tabY = Math.max(backY + 42, this.safeArea.capsuleBottom > 0 ? this.safeArea.capsuleBottom + 4 : 60);
+    const headerH = tabY + 42;
     ctx.fillStyle = 'rgba(243, 237, 226, 0.96)';
-    ctx.fillRect(0, 0, w, 108);
+    ctx.fillRect(0, 0, w, headerH);
     ctx.strokeStyle = PALETTE.boardLine;
     ctx.beginPath();
-    ctx.moveTo(0, 108);
-    ctx.lineTo(w, 108);
+    ctx.moveTo(0, headerH);
+    ctx.lineTo(w, headerH);
     ctx.stroke();
 
-    const backY = Math.min(24, Math.max(14, headerTop + 2));
     drawRoundedRect(ctx, 14, backY, 68, 32, 8);
     ctx.fillStyle = isBattleOverlay ? PALETTE.cinnabar : PALETTE.boardSlotBg;
     ctx.fill();
@@ -2832,7 +2853,8 @@ export class GameAppRenderer {
 
     ctx.font = `24px ${BRUSH_FONT}`;
     ctx.fillStyle = PALETTE.inkChar;
-    ctx.fillText('属性面板 & 克制速查录', w / 2 + 24, backY + 16, w - 110);
+    const titleMaxW = Math.max(120, Math.min(w - 110, this.safeArea.capsuleLeft - 96));
+    ctx.fillText('属性面板 & 克制速查录', 90 + titleMaxW / 2, backY + 16, titleMaxW);
 
     const tabs: Array<{ id: CodexTab; label: string }> = [
       { id: 'fusion', label: '融合(8)' },
@@ -2843,7 +2865,6 @@ export class GameAppRenderer {
     ];
     const tabGap = 4;
     const tabW = (w - 20 - tabGap * 4) / 5;
-    const tabY = 60;
     tabs.forEach((t, i) => {
       const tx = 10 + i * (tabW + tabGap);
       const active = this.codexTab === t.id;
@@ -2864,10 +2885,10 @@ export class GameAppRenderer {
 
     if (isBattleOverlay) {
       ctx.fillStyle = 'rgba(243, 237, 226, 0.94)';
-      ctx.fillRect(0, 108, w, h - 108);
+      ctx.fillRect(0, headerH, w, h - headerH);
     }
 
-    const startY = 116;
+    const startY = headerH + 8;
     const bottomSafe = Math.max(12, this.safeArea.bottom + 8);
     const pagerH = 44;
     const availH = h - startY - bottomSafe;

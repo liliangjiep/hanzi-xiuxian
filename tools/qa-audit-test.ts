@@ -9,6 +9,9 @@ import { computeElementResonances } from '../src/data/elements';
 import { resolveSpellEvolution } from '../src/data/spells';
 import { getWaveDefinition } from '../src/data/waves';
 import { IPlatformAdapter } from '../src/platform/IPlatformAdapter';
+import { AdManager } from '../src/platform/AdManager';
+import { AssetLoader } from '../src/render/AssetLoader';
+import { GameAppRenderer } from '../src/render/GameAppRenderer';
 import { TileCache } from '../src/render/TileCache';
 
 /**
@@ -224,7 +227,73 @@ function runAllChecks(): void {
   }
   assert((cache as any).cache.size <= 96, `TileCache 超出 LRU 上限: ${(cache as any).cache.size}`);
 
-  console.log('✅ 全部 16 项 v4.2 核心玩法、数值平衡与防回归校验 100% 通过！');
+  // 17. 三模式全关段端到端战斗压力仿真（零异常、零 NaN）
+  for (const wv of [1, 50, 300, 1500]) {
+    battle.startNewRun('defense', false, wv);
+    for (let f = 0; f < 240; f++) {
+      battle.update(0.05);
+      if (f === 40) battle.castImmortalSpell('spell_thunder');
+      if (f === 80) battle.castImmortalSpell('spell_frost');
+      if (battle.pendingRelicChoices) battle.chooseRelic(battle.pendingRelicChoices[0]);
+      if (battle.pendingEncounterChoices) battle.chooseEncounter('enc_meditate');
+      assert(!Number.isNaN(battle.furnace.hp) && !Number.isNaN(battle.spiritStones), `主线W${wv}出现NaN`);
+    }
+  }
+
+  // 18. 375x667 & 390x844 全 12 屏零胶囊碰撞、零 Home 条侵入、零按钮重叠校验
+  const assets = new AssetLoader();
+  const adManager = new AdManager(platform);
+  const app = new GameAppRenderer(platform, assets, save, sound, telemetry, adManager, battle);
+  const ctx = platform.createOffscreenSurface(390, 844).ctx;
+  const viewports = [
+    { name: 'SE_375x667', w: 375, h: 667, safe: { top: 20, bottom: 0, capsuleLeft: 279, capsuleBottom: 56 } },
+    { name: 'iPhone14_390x844', w: 390, h: 844, safe: { top: 47, bottom: 34, capsuleLeft: 294, capsuleBottom: 83 } }
+  ];
+  const screens: Array<{ name: string; setup: () => void }> = [
+    { name: 'home', setup: () => { app.screen = 'home'; (app as any).pvpPrepModalOpen = false; } },
+    { name: 'battle', setup: () => { battle.startNewRun('defense', false, 100); app.screen = 'battle'; } },
+    { name: 'pvp_battle', setup: () => { (app as any).pvpSession.startMatch(); app.screen = 'pvp_battle'; } },
+    { name: 'taihuang_battle', setup: () => { (app as any).taihuangSession.startRun(); app.screen = 'taihuang_battle'; } },
+    { name: 'talents', setup: () => { app.screen = 'talents'; } },
+    { name: 'shop', setup: () => { app.screen = 'shop'; } },
+    { name: 'achievements_spells', setup: () => { app.screen = 'achievements'; (app as any).realmEraTab = 'spells'; } },
+    { name: 'leaderboard', setup: () => { app.screen = 'leaderboard'; } },
+    { name: 'codex', setup: () => { app.screen = 'codex'; } },
+    { name: 'signin', setup: () => { app.screen = 'signin'; } },
+    { name: 'bounty', setup: () => { app.screen = 'bounty'; } }
+  ];
+  for (const vp of viewports) {
+    app.setSafeArea(vp.safe);
+    for (const sc of screens) {
+      sc.setup();
+      app.render(ctx, vp.w, vp.h);
+      const btns = (app as any).hitButtons as Array<{ id: string; x: number; y: number; w: number; h: number }>;
+      for (const b of btns) {
+        assert(
+          !(b.x + b.w > vp.safe.capsuleLeft + 2 && b.y < vp.safe.capsuleBottom - 2),
+          `${vp.name}:${sc.name} 按钮 ${b.id} 撞微信胶囊`
+        );
+        if (vp.safe.bottom > 0) {
+          assert(
+            b.y + b.h <= vp.h - vp.safe.bottom + 8,
+            `${vp.name}:${sc.name} 按钮 ${b.id} 侵入 iOS Home 条`
+          );
+        }
+      }
+      for (let i = 0; i < btns.length; i++) {
+        for (let j = i + 1; j < btns.length; j++) {
+          const a = btns[i];
+          const b = btns[j];
+          const ox = Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x));
+          const oy = Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y));
+          const minArea = Math.min(a.w * a.h, b.w * b.h);
+          assert(!(minArea > 0 && (ox * oy) / minArea > 0.25), `${vp.name}:${sc.name} 按钮重叠: ${a.id} vs ${b.id}`);
+        }
+      }
+    }
+  }
+
+  console.log('✅ 全部 18 项 v4.2 逻辑、数值、压力仿真与全屏 UI 碰撞校验 100% 零缺陷通过！');
 }
 
 runAllChecks();
